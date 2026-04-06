@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-04-06T16:08:21.520352+08:00 by Eclipse SUMO sumo 1.26.0
+<sumoConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/sumoConfiguration.xsd">
+
+    <input>
+        <net-file value="D:\FYP\DQNLargeScale1\SunwaySmallMap\osm.net.xml"/>
+        <route-files value="D:\FYP\DQNLargeScale1\SunwaySmallMap\self_request.rou.xml,D:\FYP\DQNLargeScale1\SunwaySmallMap\taxi_more.rou.xml"/>
+    </input>
+
+    <output>
+        <tripinfo-output value="D:\FYP\DQNLargeScale1\SunwaySmallMap\tripinfos.xml"/>
+        <statistic-output value="D:\FYP\DQNLargeScale1\SunwaySmallMap\stats.xml"/>
+    </output>
+
+    <time>
+        <step-length value="1.0"/>
+    </time>
+
+    <processing>
+        <ignore-route-errors value="true"/>
+        <tls.actuated.jam-threshold value="30"/>
+    </processing>
+
+    <routing>
+        <device.rerouting.adaptation-steps value="18"/>
+        <device.rerouting.adaptation-interval value="10"/>
+    </routing>
+
+    <report>
+        <verbose value="true"/>
+        <duration-log.statistics value="true"/>
+        <no-step-log value="true"/>
+    </report>
+
+    <taxi_device>
+        <device.taxi.dispatch-algorithm value="traci"/>
+        <device.taxi.idle-algorithm value="stop"/>
+    </taxi_device>
+
+    <traci_server>
+        <remote-port value="63247"/>
+    </traci_server>
+
+    <gui_only>
+        <gui-settings-file value="D:\FYP\DQNLargeScale1\SunwaySmallMap\osm.view.xml"/>
+    </gui_only>
+
+</sumoConfiguration>
+-->
+
+<tripinfos xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/tripinfo_file.xsd">
+    <personinfo id="0" depart="70.00" type="DEFAULT_PEDTYPE" speedFactor="1.06" duration="618.00" waitingTime="119.00" timeLoss="142.02" traveltime="499.00">
+        <ride waitingTime="119.00" vehicle="t_0" depart="189.00" arrival="688.00" arrivalPos="77.65" duration="499.00" routeLength="5748.36" timeLoss="142.02"/>
+    </personinfo>
+    <personinfo id="1" depart="454.00" type="DEFAULT_PEDTYPE" speedFactor="0.88" duration="299.00" waitingTime="112.00" timeLoss="25.87" traveltime="187.00">
+        <ride waitingTime="112.00" vehicle="t_7" depart="566.00" arrival="753.00" arrivalPos="74.37" duration="187.00" routeLength="1378.63" timeLoss="25.87"/>
+    </personinfo>
+    <personinfo id="3" depart="1093.00" type="DEFAULT_PEDTYPE" speedFactor="1.02" duration="437.00" waitingTime="117.00" timeLoss="29.39" traveltime="320.00">
+        <ride waitingTime="117.00" vehicle="t_14" depart="1210.00" arrival="1530.00" arrivalPos="125.51" duration="320.00" routeLength="2915.16" timeLoss="29.39"/>
+    </personinfo>
+    <personinfo id="2" depart="1083.00" type="DEFAULT_PEDTYPE" speedFactor="1.06" duration="519.00" waitingTime="140.00" timeLoss="99.62" traveltime="379.00">
+        <ride waitingTime="140.00" vehicle="t_6" depart="1223.00" arrival="1602.00" arrivalPos="77.65" duration="379.00" routeLength="4227.40" timeLoss="99.62"/>
+    </personinfo>
+    <personinfo id="7" depart="1317.00" type="DEFAULT_PEDTYPE" speedFactor="1.05" duration="340.00" waitingTime="54.00" timeLoss="50.71" traveltime="286.00">
+        <ride waitingTime="54.00" vehicle="t_13" depart="1371.00" arrival="1657.00" arrivalPos="139.84" duration="286.00" routeLength="3651.15" timeLoss="50.71"/>
+    </personinfo>
+    <personinfo id="8" depart="1372.00" type="DEFAULT_PEDTYPE" speedFactor="0.95" duration="322.00" waitingTime="136.00" timeLoss="38.64" traveltime="186.00">
+        <ride waitingTime="136.00" vehicle="t_2" depart="1508.00" arrival="1694.00" arrivalPos="66.56" duration="186.00" routeLength="1903.93" timeLoss="38.64"/>
+    </personinfo>
+    <personinfo id="4" depart="1229.00" type="DEFAULT_PEDTYPE" speedFactor="0.97" duration="503.00" waitingTime="55.00" timeLoss="87.90" traveltime="448.00">
+        <ride waitingTime="55.00" vehicle="t_0" depart="1284.00" arrival="1732.00" arrivalPos="105.07" duration="448.00" routeLength="5318.92" timeLoss="87.90"/>
+    </personinfo>
+    <personinfo id="9" depart="1456.00" type="DEFAULT_PEDTYPE" speedFactor="0.98" duration="276.00" waitingTime="123.00" timeLoss="18.11" traveltime="153.00">
+        <ride waitingTime="123.00" vehicle="t_11" depart="1579.00" arrival="1732.00" arrivalPos="27.15" duration="153.00" routeLength="1039.53" timeLoss="18.11"/>
+    </personinfo>
+    <personinfo id="10" depart="1468.00" type="DEFAULT_PEDTYPE" speedFactor="1.12" duration="325.00" waitingTime="123.00" timeLoss="33.87" traveltime="202.00">
+        <ride waitingTime="123.00" vehicle="t_14" depart="1591.00" arrival="1793.00" arrivalPos="13.58" duration="202.00" routeLength="1904.84" timeLoss="33.87"/>
+    </personinfo>
+    <personinfo id="6" depart="1309.00" type="DEFAULT_PEDTYPE" speedFactor="1.11" duration="490.00" waitingTime="235.00" timeLoss="16.07" traveltime="255.00">
+        <ride waitingTime="235.00" vehicle="t_9" depart="1544.00" arrival="1799.00" arrivalPos="117.72" duration="255.00" routeLength="3463.89" timeLoss="16.07"/>
+    </personinfo>
+    <personinfo id="11" depart="1531.00" type="DEFAULT_PEDTYPE" speedFactor="0.95" duration="440.00" waitingTime="60.00" timeLoss="63.16" traveltime="380.00">
+        <ride waitingTime="60.00" vehicle="t_14" depart="1591.00" arrival="1971.00" arrivalPos="11.40" duration="380.00" routeLength="3898.78" timeLoss="63.16"/>
+    </personinfo>
+    <personinfo id="5" depart="1251.00" type="DEFAULT_PEDTYPE" speedFactor="1.24" duration="750.00" waitingTime="157.00" timeLoss="78.07" traveltime="593.00">
+        <ride waitingTime="157.00" vehicle="t_11" depart="1408.00" arrival="2001.00" arrivalPos="105.07" duration="593.00" routeLength="7100.58" timeLoss="78.07"/>
+    </personinfo>
+    <personinfo id="14" depart="2024.00" type="DEFAULT_PEDTYPE" speedFactor="1.03" duration="334.00" waitingTime="59.00" timeLoss="36.36" traveltime="275.00">
+        <ride waitingTime="59.00" vehicle="t_7" depart="2083.00" arrival="2358.00" arrivalPos="77.65" duration="275.00" routeLength="2884.51" timeLoss="36.36"/>
+    </personinfo>
+    <personinfo id="12" depart="1850.00" type="DEFAULT_PEDTYPE" speedFactor="1.18" duration="551.00" waitingTime="208.00" timeLoss="47.94" traveltime="343.00">
+        <ride waitingTime="208.00" vehicle="t_11" depart="2058.00" arrival="2401.00" arrivalPos="757.86" duration="343.00" routeLength="3382.68" timeLoss="47.94"/>
+    </personinfo>
+    <personinfo id="13" depart="2003.00" type="DEFAULT_PEDTYPE" speedFactor="1.10" duration="503.00" waitingTime="85.00" timeLoss="85.16" traveltime="418.00">
+        <ride waitingTime="85.00" vehicle="t_9" depart="2088.00" arrival="2506.00" arrivalPos="127.70" duration="418.00" routeLength="5759.86" timeLoss="85.16"/>
+    </personinfo>
+    <personinfo id="17" depart="2773.00" type="DEFAULT_PEDTYPE" speedFactor="1.05" duration="377.00" waitingTime="102.00" timeLoss="28.01" traveltime="275.00">
+        <ride waitingTime="102.00" vehicle="t_3" depart="2875.00" arrival="3150.00" arrivalPos="38.69" duration="275.00" routeLength="2673.44" timeLoss="28.01"/>
+    </personinfo>
+    <personinfo id="15" depart="2590.00" type="DEFAULT_PEDTYPE" speedFactor="1.12" duration="592.00" waitingTime="187.00" timeLoss="58.02" traveltime="405.00">
+        <ride waitingTime="187.00" vehicle="t_14" depart="2777.00" arrival="3182.00" arrivalPos="86.92" duration="405.00" routeLength="5453.17" timeLoss="58.02"/>
+    </personinfo>
+    <personinfo id="16" depart="2696.00" type="DEFAULT_PEDTYPE" speedFactor="0.94" duration="547.00" waitingTime="125.00" timeLoss="43.64" traveltime="422.00">
+        <ride waitingTime="125.00" vehicle="t_4" depart="2821.00" arrival="3243.00" arrivalPos="105.07" duration="422.00" routeLength="5715.49" timeLoss="43.64"/>
+    </personinfo>
+    <personinfo id="18" depart="2858.00" type="DEFAULT_PEDTYPE" speedFactor="1.04" duration="507.00" waitingTime="217.00" timeLoss="59.68" traveltime="290.00">
+        <ride waitingTime="217.00" vehicle="t_8" depart="3075.00" arrival="3365.00" arrivalPos="68.01" duration="290.00" routeLength="2619.81" timeLoss="59.68"/>
+    </personinfo>
+    <personinfo id="20" depart="3344.00" type="DEFAULT_PEDTYPE" speedFactor="0.90" duration="143.00" waitingTime="27.00" timeLoss="9.27" traveltime="116.00">
+        <ride waitingTime="27.00" vehicle="t_3" depart="3371.00" arrival="3487.00" arrivalPos="14.88" duration="116.00" routeLength="905.15" timeLoss="9.27"/>
+    </personinfo>
+    <personinfo id="19" depart="3086.00" type="DEFAULT_PEDTYPE" speedFactor="0.95" duration="583.00" waitingTime="180.00" timeLoss="43.17" traveltime="403.00">
+        <ride waitingTime="180.00" vehicle="t_3" depart="3266.00" arrival="3669.00" arrivalPos="139.40" duration="403.00" routeLength="3647.13" timeLoss="43.17"/>
+    </personinfo>
+    <personinfo id="21" depart="3358.00" type="DEFAULT_PEDTYPE" speedFactor="1.13" duration="444.00" waitingTime="167.00" timeLoss="25.87" traveltime="277.00">
+        <ride waitingTime="167.00" vehicle="t_0" depart="3525.00" arrival="3802.00" arrivalPos="117.72" duration="277.00" routeLength="3463.92" timeLoss="25.87"/>
+    </personinfo>
+    <personinfo id="23" depart="3567.00" type="DEFAULT_PEDTYPE" speedFactor="1.02" duration="259.00" waitingTime="79.00" timeLoss="29.52" traveltime="180.00">
+        <ride waitingTime="79.00" vehicle="t_2" depart="3646.00" arrival="3826.00" arrivalPos="70.28" duration="180.00" routeLength="1734.66" timeLoss="29.52"/>
+    </personinfo>
+    <personinfo id="22" depart="3529.00" type="DEFAULT_PEDTYPE" speedFactor="1.23" duration="455.00" waitingTime="274.00" timeLoss="28.84" traveltime="181.00">
+        <ride waitingTime="274.00" vehicle="t_12" depart="3803.00" arrival="3984.00" arrivalPos="18.57" duration="181.00" routeLength="1971.98" timeLoss="28.84"/>
+    </personinfo>
+    <personinfo id="24" depart="4113.00" type="DEFAULT_PEDTYPE" speedFactor="0.87" duration="254.00" waitingTime="125.00" timeLoss="7.99" traveltime="129.00">
+        <ride waitingTime="125.00" vehicle="t_5" depart="4238.00" arrival="4367.00" arrivalPos="23.96" duration="129.00" routeLength="761.76" timeLoss="7.99"/>
+    </personinfo>
+    <personinfo id="25" depart="4762.00" type="DEFAULT_PEDTYPE" speedFactor="0.91" duration="490.00" waitingTime="136.00" timeLoss="76.07" traveltime="354.00">
+        <ride waitingTime="136.00" vehicle="t_5" depart="4898.00" arrival="5252.00" arrivalPos="52.47" duration="354.00" routeLength="4909.23" timeLoss="76.07"/>
+    </personinfo>
+    <personinfo id="26" depart="5290.00" type="DEFAULT_PEDTYPE" speedFactor="1.02" duration="293.00" waitingTime="92.00" timeLoss="18.66" traveltime="201.00">
+        <ride waitingTime="92.00" vehicle="t_14" depart="5382.00" arrival="5583.00" arrivalPos="117.72" duration="201.00" routeLength="1767.13" timeLoss="18.66"/>
+    </personinfo>
+    <personinfo id="28" depart="5371.00" type="DEFAULT_PEDTYPE" speedFactor="1.07" duration="324.00" waitingTime="59.00" timeLoss="25.76" traveltime="265.00">
+        <ride waitingTime="59.00" vehicle="t_10" depart="5430.00" arrival="5695.00" arrivalPos="3.04" duration="265.00" routeLength="2563.12" timeLoss="25.76"/>
+    </personinfo>
+    <personinfo id="27" depart="5355.00" type="DEFAULT_PEDTYPE" speedFactor="0.82" duration="340.00" waitingTime="74.00" timeLoss="34.08" traveltime="266.00">
+        <ride waitingTime="74.00" vehicle="t_11" depart="5429.00" arrival="5695.00" arrivalPos="45.85" duration="266.00" routeLength="3249.40" timeLoss="34.08"/>
+    </personinfo>
+    <personinfo id="29" depart="5737.00" type="DEFAULT_PEDTYPE" speedFactor="0.95" duration="486.00" waitingTime="76.00" timeLoss="138.17" traveltime="410.00">
+        <ride waitingTime="76.00" vehicle="t_0" depart="5813.00" arrival="6223.00" arrivalPos="117.15" duration="410.00" routeLength="4982.04" timeLoss="138.17"/>
+    </personinfo>
+    <personinfo id="30" depart="5783.00" type="DEFAULT_PEDTYPE" speedFactor="0.85" duration="489.00" waitingTime="68.00" timeLoss="75.22" traveltime="421.00">
+        <ride waitingTime="68.00" vehicle="t_3" depart="5851.00" arrival="6272.00" arrivalPos="892.96" duration="421.00" routeLength="4334.17" timeLoss="75.22"/>
+    </personinfo>
+    <personinfo id="32" depart="6017.00" type="DEFAULT_PEDTYPE" speedFactor="1.01" duration="443.00" waitingTime="236.00" timeLoss="36.65" traveltime="207.00">
+        <ride waitingTime="236.00" vehicle="t_8" depart="6253.00" arrival="6460.00" arrivalPos="85.99" duration="207.00" routeLength="1666.42" timeLoss="36.65"/>
+    </personinfo>
+    <personinfo id="31" depart="6004.00" type="DEFAULT_PEDTYPE" speedFactor="1.02" duration="468.00" waitingTime="129.00" timeLoss="41.34" traveltime="339.00">
+        <ride waitingTime="129.00" vehicle="t_1" depart="6133.00" arrival="6472.00" arrivalPos="26.00" duration="339.00" routeLength="4658.71" timeLoss="41.34"/>
+    </personinfo>
+    <personinfo id="33" depart="6340.00" type="DEFAULT_PEDTYPE" speedFactor="1.09" duration="384.00" waitingTime="156.00" timeLoss="23.35" traveltime="228.00">
+        <ride waitingTime="156.00" vehicle="t_1" depart="6496.00" arrival="6724.00" arrivalPos="53.15" duration="228.00" routeLength="2120.88" timeLoss="23.35"/>
+    </personinfo>
+    <personinfo id="34" depart="7653.00" type="DEFAULT_PEDTYPE" speedFactor="1.01" duration="272.00" waitingTime="88.00" timeLoss="26.17" traveltime="184.00">
+        <ride waitingTime="88.00" vehicle="t_13" depart="7741.00" arrival="7925.00" arrivalPos="18.89" duration="184.00" routeLength="1907.06" timeLoss="26.17"/>
+    </personinfo>
+    <personinfo id="36" depart="8186.00" type="DEFAULT_PEDTYPE" speedFactor="1.11" duration="345.00" waitingTime="96.00" timeLoss="18.45" traveltime="249.00">
+        <ride waitingTime="96.00" vehicle="t_13" depart="8282.00" arrival="8531.00" arrivalPos="88.03" duration="249.00" routeLength="3524.49" timeLoss="18.45"/>
+    </personinfo>
+    <personinfo id="35" depart="7996.00" type="DEFAULT_PEDTYPE" speedFactor="0.89" duration="977.00" waitingTime="166.00" timeLoss="134.16" traveltime="811.00">
+        <ride waitingTime="166.00" vehicle="t_13" depart="8162.00" arrival="8973.00" arrivalPos="52.47" duration="811.00" routeLength="10607.54" timeLoss="134.16"/>
+    </personinfo>
+    <personinfo id="39" depart="8779.00" type="DEFAULT_PEDTYPE" speedFactor="1.14" duration="243.00" waitingTime="66.00" timeLoss="24.97" traveltime="177.00">
+        <ride waitingTime="66.00" vehicle="t_4" depart="8845.00" arrival="9022.00" arrivalPos="14.88" duration="177.00" routeLength="1384.40" timeLoss="24.97"/>
+    </personinfo>
+    <personinfo id="37" depart="8618.00" type="DEFAULT_PEDTYPE" speedFactor="1.05" duration="421.00" waitingTime="76.00" timeLoss="90.13" traveltime="345.00">
+        <ride waitingTime="76.00" vehicle="t_2" depart="8694.00" arrival="9039.00" arrivalPos="22.37" duration="345.00" routeLength="3724.46" timeLoss="90.13"/>
+    </personinfo>
+    <personinfo id="38" depart="8627.00" type="DEFAULT_PEDTYPE" speedFactor="1.03" duration="493.00" waitingTime="115.00" timeLoss="40.16" traveltime="378.00">
+        <ride waitingTime="115.00" vehicle="t_7" depart="8742.00" arrival="9120.00" arrivalPos="29.51" duration="378.00" routeLength="4222.97" timeLoss="40.16"/>
+    </personinfo>
+    <personinfo id="42" depart="9140.00" type="DEFAULT_PEDTYPE" speedFactor="1.03" duration="137.00" waitingTime="29.00" timeLoss="4.86" traveltime="108.00">
+        <ride waitingTime="29.00" vehicle="t_4" depart="9169.00" arrival="9277.00" arrivalPos="15.91" duration="108.00" routeLength="470.63" timeLoss="4.86"/>
+    </personinfo>
+    <personinfo id="41" depart="9137.00" type="DEFAULT_PEDTYPE" speedFactor="1.16" duration="363.00" waitingTime="166.00" timeLoss="12.53" traveltime="197.00">
+        <ride waitingTime="166.00" vehicle="t_7" depart="9303.00" arrival="9500.00" arrivalPos="37.52" duration="197.00" routeLength="2145.77" timeLoss="12.53"/>
+    </personinfo>
+    <personinfo id="40" depart="9055.00" type="DEFAULT_PEDTYPE" speedFactor="1.01" duration="821.00" waitingTime="200.00" timeLoss="146.93" traveltime="621.00">
+        <ride waitingTime="200.00" vehicle="t_7" depart="9255.00" arrival="9876.00" arrivalPos="41.64" duration="621.00" routeLength="7072.45" timeLoss="146.93"/>
+    </personinfo>
+    <personinfo id="43" depart="9572.00" type="DEFAULT_PEDTYPE" speedFactor="0.77" duration="405.00" waitingTime="147.00" timeLoss="28.33" traveltime="258.00">
+        <ride waitingTime="147.00" vehicle="t_3" depart="9719.00" arrival="9977.00" arrivalPos="32.30" duration="258.00" routeLength="2966.34" timeLoss="28.33"/>
+    </personinfo>
+    <personinfo id="44" depart="9690.00" type="DEFAULT_PEDTYPE" speedFactor="0.95" duration="406.00" waitingTime="68.00" timeLoss="78.66" traveltime="338.00">
+        <ride waitingTime="68.00" vehicle="t_14" depart="9758.00" arrival="10096.00" arrivalPos="26.51" duration="338.00" routeLength="3587.54" timeLoss="78.66"/>
+    </personinfo>
+    <personinfo id="45" depart="10210.00" type="DEFAULT_PEDTYPE" speedFactor="1.14" duration="387.00" waitingTime="183.00" timeLoss="47.79" traveltime="204.00">
+        <ride waitingTime="183.00" vehicle="t_14" depart="10393.00" arrival="10597.00" arrivalPos="13.58" duration="204.00" routeLength="2011.49" timeLoss="47.79"/>
+    </personinfo>
+    <personinfo id="46" depart="10554.00" type="DEFAULT_PEDTYPE" speedFactor="1.26" duration="411.00" waitingTime="75.00" timeLoss="94.97" traveltime="336.00">
+        <ride waitingTime="75.00" vehicle="t_2" depart="10629.00" arrival="10965.00" arrivalPos="0.47" duration="336.00" routeLength="3771.81" timeLoss="94.97"/>
+    </personinfo>

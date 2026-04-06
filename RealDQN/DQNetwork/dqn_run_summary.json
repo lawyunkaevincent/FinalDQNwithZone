@@ -1,0 +1,10 @@
+{
+  "total_requests": 2000,
+  "completed_requests": 2000,
+  "completion_rate": 1.0,
+  "picked_up_requests": 2000,
+  "avg_wait_until_pickup": 260.605,
+  "max_wait_until_pickup": 1110.0,
+  "avg_excess_ride_time": 277.0281595200951,
+  "decisions_seen": 2000
+}
