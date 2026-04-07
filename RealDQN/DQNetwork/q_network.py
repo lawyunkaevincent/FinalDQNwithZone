@@ -44,9 +44,83 @@ class CandidateScorerMLP(nn.Module):
         layers.append(nn.Linear(prev, 1))
         self.net = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        # mask ignored — present only to share interface with DuelingCandidateScorerMLP
         b, c, f = x.shape
         return self.net(x.reshape(b * c, f)).reshape(b, c)
+
+
+class DuelingCandidateScorerMLP(nn.Module):
+    """
+    Dueling-DQN variant of CandidateScorerMLP.
+
+    Mirrors DuelingZoneCNNQNetwork from DeepPoolZone/zone_qnetwork.py,
+    adapted for the parametric (per-candidate) action space used in RealDQN.
+
+    Architecture:
+        Shared trunk  : input_dim → hidden_dims[:-1]
+        Value stream  : trunk_out → hidden_dims[-1] → 1   (V(s))
+        Advantage stream: trunk_out → hidden_dims[-1] → 1  (A(s,a))
+        Q(s,a) = V(s) + A(s,a) − mean_valid(A)
+
+    The mean advantage is computed only over valid (non-padded) candidates,
+    so masked-out padding rows don't corrupt the centering term.
+    """
+
+    def __init__(self, input_dim: int, hidden_dims: Sequence[int], dropout: float = 0.1):
+        super().__init__()
+        if len(hidden_dims) == 0:
+            raise ValueError("DuelingCandidateScorerMLP requires at least one hidden dim")
+
+        # Shared trunk: all hidden layers except the last
+        trunk_layers: list[nn.Module] = []
+        prev = input_dim
+        for h in hidden_dims[:-1]:
+            trunk_layers.extend([nn.Linear(prev, h), nn.ReLU(), nn.Dropout(dropout)])
+            prev = h
+        self.shared_trunk = nn.Sequential(*trunk_layers)
+        trunk_out = prev
+
+        last_h = hidden_dims[-1]
+
+        # Value stream: trunk_out → last_h → 1
+        self.value_stream = nn.Sequential(
+            nn.Linear(trunk_out, last_h),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(last_h, 1),
+        )
+
+        # Advantage stream: trunk_out → last_h → 1
+        self.advantage_stream = nn.Sequential(
+            nn.Linear(trunk_out, last_h),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(last_h, 1),
+        )
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        """
+        x    : [B, C, F]
+        mask : [B, C]  — 1.0 for valid candidates, 0.0 for padding
+        Returns Q-values [B, C].
+        """
+        b, c, f = x.shape
+        shared = self.shared_trunk(x.reshape(b * c, f)).reshape(b, c, -1)  # [B, C, trunk_out]
+
+        value = self.value_stream(shared.reshape(b * c, -1)).reshape(b, c)      # [B, C]
+        advantage = self.advantage_stream(shared.reshape(b * c, -1)).reshape(b, c)  # [B, C]
+
+        # Mean advantage over valid candidates only (avoid polluting with -1e9 padding)
+        if mask is not None:
+            valid = mask > 0.0                                               # [B, C] bool
+            adv_sum = (advantage * valid.float()).sum(dim=1, keepdim=True)
+            valid_count = valid.float().sum(dim=1, keepdim=True).clamp(min=1.0)
+            adv_mean = adv_sum / valid_count
+        else:
+            adv_mean = advantage.mean(dim=1, keepdim=True)
+
+        return value + (advantage - adv_mean)  # [B, C]
 
 
 class ParametricQNetwork(nn.Module):
@@ -98,10 +172,16 @@ class TaxiFairQNetwork(nn.Module):
         input_dim: int,
         hidden_dims: Sequence[int],
         dropout: float = 0.1,
+        use_dueling: bool = True,
     ):
         super().__init__()
-        # The scorer sees the original features (without group_id and mask)
-        self.scorer = CandidateScorerMLP(input_dim, hidden_dims, dropout)
+        # The scorer sees the original features (without group_id and mask).
+        # Dueling architecture separates V(s) and A(s,a) streams, mirroring
+        # DuelingZoneCNNQNetwork from DeepPoolZone/zone_qnetwork.py.
+        if use_dueling:
+            self.scorer = DuelingCandidateScorerMLP(input_dim, hidden_dims, dropout)
+        else:
+            self.scorer = CandidateScorerMLP(input_dim, hidden_dims, dropout)
 
         # Small network that produces a per-taxi quality adjustment
         # Input: max Q-value in group, mean Q-value in group, group size
@@ -130,7 +210,9 @@ class TaxiFairQNetwork(nn.Module):
         x = x_with_meta[..., :-2]  # [B, C, F]
 
         # Step 1: raw per-candidate scores
-        raw_q = self.scorer(x)  # [B, C]
+        # Pass mask so DuelingCandidateScorerMLP can centre advantage over
+        # valid candidates only.  CandidateScorerMLP ignores the mask arg.
+        raw_q = self.scorer(x, mask=mask)  # [B, C]
         raw_q = raw_q.masked_fill(mask <= 0.0, -1e9)
 
         # Step 2: taxi-group normalization

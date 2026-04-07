@@ -155,12 +155,16 @@ def _estimate_eta_chain(start_edge: str, stops: list[Stop], vtype: str, now: flo
     """
     Walk the stop chain from start_edge and return an ETA for each stop.
     ETAs are absolute simulation times.
+    Returns [] immediately if any leg is unreachable (inf travel time).
+    Early exit mirrors DeepPoolZone zone_env._compute_route_etas().
     """
     etas: list[float] = []
     current_edge = start_edge
     current_time = now
     for stop in stops:
         tt = _route_time(current_edge, stop.edge_id, vtype)
+        if tt == float("inf"):
+            return []   # unreachable leg — abort entire chain
         current_time += tt
         etas.append(current_time)
         current_edge = stop.edge_id
@@ -338,6 +342,228 @@ def _print_all_raw_candidates(
     _log("  └" + "─" * 70)
 
 
+def _two_phase_insertion(
+    request: Request,
+    plan: TaxiPlan,
+    taxi_id: str,
+    requests: dict[str, Request],
+    request_lookup_by_res_id: dict[str, Request],
+    now: float,
+    vtype: str,
+    max_ride_factor: float = 1.5,
+    max_wait: float = 300.0,
+) -> CandidateInsertion | None:
+    """
+    Two-phase insertion from DeepPool paper (zone_env._build_pooled_plan),
+    adapted to return a full CandidateInsertion with violation metrics.
+
+    Phase 1: try every valid pickup insertion position; keep the one that
+             minimises total plan completion time.
+    Phase 2: from that pickup position, try every dropoff position after it;
+             keep the one that minimises total plan completion time.
+
+    This is O(2N) route calls per taxi vs the old O(N²) double loop.
+    Returns ONE CandidateInsertion (best by completion time) or None.
+    """
+    existing_stops = plan.stops
+    n = len(existing_stops)
+
+    if n >= MAX_SERVICE_SEQ:
+        return None
+
+    # Frozen prefix — same rule as original generate_candidates
+    if n == 0:
+        frozen_prefix = 0
+    else:
+        first_pu_idx = next(
+            (i for i, s in enumerate(existing_stops) if s.stop_type == StopType.PICKUP),
+            None,
+        )
+        frozen_prefix = (first_pu_idx + 1) if first_pu_idx is not None else 0
+
+    # Passengers already inside the taxi (no remaining PICKUP stop)
+    onboard_ids_in_stops = {s.request_id for s in existing_stops if s.stop_type == StopType.PICKUP}
+    baseline_onboard = sum(
+        1 for rid in plan.onboard_request_ids if rid not in onboard_ids_in_stops
+    )
+
+    req_max_wait = getattr(request, "max_wait", max_wait)
+    req_max_ride = getattr(request, "max_ride_factor", max_ride_factor)
+
+    # Baseline ETAs for existing stops (no new request inserted)
+    orig_etas = _estimate_eta_chain(plan.current_edge, existing_stops, vtype, now)
+    if existing_stops and not orig_etas:
+        return None  # existing route already unreachable
+
+    # Key by (request_id, stop_type) so it survives Stop object copying
+    baseline_eta_map: dict[tuple[str, StopType], float] = {
+        (s.request_id, s.stop_type): orig_etas[i]
+        for i, s in enumerate(existing_stops)
+    }
+
+    # ── Phase 1: find best pickup insertion position ─────────────────
+    best_pu_idx: int = -1
+    best_pu_stops: list[Stop] = []
+    best_pu_etas: list[float] = []
+    min_completion_p1: float = float("inf")
+
+    for pu_idx in range(frozen_prefix, n + 1):
+        # Capacity check at this insertion point
+        occ = baseline_onboard
+        for s in existing_stops[:pu_idx]:
+            occ += 1 if s.stop_type == StopType.PICKUP else -1
+        if occ + 1 > plan.capacity:
+            continue
+
+        pu_stop = Stop(StopType.PICKUP, request.request_id, request.person_id, request.from_edge)
+        trial = (
+            [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in existing_stops[:pu_idx]]
+            + [pu_stop]
+            + [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in existing_stops[pu_idx:]]
+        )
+        etas = _estimate_eta_chain(plan.current_edge, trial, vtype, now)
+        if not etas:
+            continue
+        if etas[-1] < min_completion_p1:
+            min_completion_p1 = etas[-1]
+            best_pu_idx = pu_idx
+            best_pu_stops = trial
+            best_pu_etas = etas
+
+    if best_pu_idx < 0:
+        return None  # no reachable pickup position
+
+    # ── Phase 2: find best dropoff position (must be after pickup) ───
+    best_final_stops: list[Stop] = []
+    best_final_etas: list[float] = []
+    min_completion_p2: float = float("inf")
+
+    for do_idx in range(best_pu_idx + 1, len(best_pu_stops) + 1):
+        do_stop = Stop(StopType.DROPOFF, request.request_id, request.person_id, request.to_edge)
+        trial = (
+            [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in best_pu_stops[:do_idx]]
+            + [do_stop]
+            + [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in best_pu_stops[do_idx:]]
+        )
+        etas = _estimate_eta_chain(plan.current_edge, trial, vtype, now)
+        if not etas:
+            continue
+        if etas[-1] < min_completion_p2:
+            min_completion_p2 = etas[-1]
+            best_final_stops = trial
+            best_final_etas = etas
+
+    if not best_final_stops:
+        return None
+
+    # Apply final ETAs onto Stop objects
+    for stop, eta in zip(best_final_stops, best_final_etas):
+        stop.eta = eta
+
+    # Locate pickup/dropoff in final list
+    pu_idx_f = next(
+        (i for i, s in enumerate(best_final_stops)
+         if s.request_id == request.request_id and s.stop_type == StopType.PICKUP),
+        None,
+    )
+    do_idx_f = next(
+        (i for i, s in enumerate(best_final_stops)
+         if s.request_id == request.request_id and s.stop_type == StopType.DROPOFF),
+        None,
+    )
+    if pu_idx_f is None or do_idx_f is None:
+        return None
+
+    pu_eta = best_final_etas[pu_idx_f]
+    do_eta = best_final_etas[do_idx_f]
+
+    # ── Violation metrics (mirrors original generate_candidates loop) ─
+    new_wait = max(0.0, pu_eta - request.request_time)
+    new_wait_violation = max(0.0, new_wait - req_max_wait)
+
+    actual_ride = do_eta - pu_eta
+    allowed_ride = (
+        req_max_ride * request.direct_travel_time
+        if request.direct_travel_time > 0 else float("inf")
+    )
+    new_ride_violation = max(0.0, actual_ride - allowed_ride)
+
+    max_existing_delay = 0.0
+    total_existing_delay = 0.0
+    max_pickup_delay = 0.0
+    existing_count = 0
+    exist_wait_viol_sum = 0.0
+    exist_wait_viol_max = 0.0
+    exist_ride_viol_sum = 0.0
+    exist_ride_viol_max = 0.0
+
+    for i, s in enumerate(best_final_stops):
+        if s.request_id == request.request_id:
+            continue
+        orig_eta = baseline_eta_map.get((s.request_id, s.stop_type))
+        if orig_eta is None:
+            continue
+        delay = max(0.0, best_final_etas[i] - orig_eta)
+        r = request_lookup_by_res_id.get(s.request_id)
+        if r is not None:
+            if s.stop_type == StopType.PICKUP:
+                rmw = getattr(r, "max_wait", max_wait)
+                pw = best_final_etas[i] - r.request_time
+                wv = max(0.0, pw - rmw)
+                exist_wait_viol_sum += wv
+                exist_wait_viol_max = max(exist_wait_viol_max, wv)
+                max_pickup_delay = max(max_pickup_delay, pw)
+            elif s.stop_type == StopType.DROPOFF and r.direct_travel_time > 0:
+                max_allowed_ride = getattr(r, "max_ride_factor", max_ride_factor) * r.direct_travel_time
+                pu_new_eta = next(
+                    (best_final_etas[j] for j, ss in enumerate(best_final_stops)
+                     if ss.request_id == s.request_id and ss.stop_type == StopType.PICKUP),
+                    None,
+                )
+                if pu_new_eta is not None:
+                    rv = max(0.0, (best_final_etas[i] - pu_new_eta) - max_allowed_ride)
+                elif getattr(r, "pickup_time", None) is not None:
+                    rv = max(0.0, (best_final_etas[i] - r.pickup_time) - max_allowed_ride)
+                else:
+                    rv = max(0.0, best_final_etas[i] - orig_eta)
+                exist_ride_viol_sum += rv
+                exist_ride_viol_max = max(exist_ride_viol_max, rv)
+        max_existing_delay = max(max_existing_delay, delay)
+        total_existing_delay += delay
+        existing_count += 1
+
+    avg_existing_delay = total_existing_delay / existing_count if existing_count else 0.0
+
+    added_route_time = _compute_added_existing_passenger_ride_time(
+        plan=plan,
+        new_stops=best_final_stops,
+        orig_etas=orig_etas,
+        new_etas=best_final_etas,
+        now=now,
+    )
+
+    return CandidateInsertion(
+        request_id=request.request_id,
+        taxi_id=taxi_id,
+        pickup_index=pu_idx_f,
+        dropoff_index=do_idx_f,
+        resulting_stops=best_final_stops,
+        added_route_time=added_route_time,
+        pickup_eta_new=pu_eta,
+        dropoff_eta_new=do_eta,
+        max_existing_delay=max_existing_delay,
+        avg_existing_delay=avg_existing_delay,
+        max_pickup_delay=max_pickup_delay,
+        new_wait_violation=new_wait_violation,
+        new_ride_violation=new_ride_violation,
+        existing_wait_violation_sum=exist_wait_viol_sum,
+        existing_wait_violation_max=exist_wait_viol_max,
+        existing_ride_violation_sum=exist_ride_viol_sum,
+        existing_ride_violation_max=exist_ride_viol_max,
+        is_feasible=True,
+    )
+
+
 def generate_candidates(
     request: Request,
     taxi_plans: dict[str, TaxiPlan],
@@ -349,16 +575,25 @@ def generate_candidates(
     max_wait: float = 300.0,
 ) -> list[CandidateInsertion]:
     """
-    For the given request, enumerate every feasible (taxi, pickup_idx, dropoff_idx)
-    insertion across all taxis, plus a DEFER pseudo-action.
+    For the given request, generate one CandidateInsertion per eligible taxi
+    using the two-phase insertion algorithm (DeepPool paper), plus a DEFER
+    pseudo-action.
 
-    Under the periodic-dispatch design, we reconsider all active taxis.
-    To avoid destabilising SUMO, taxis with an existing suffix plan keep their
-    very first already-committed stop frozen; new requests may only be inserted
-    after that frozen prefix. This gives much more ride-sharing flexibility than
-    stop-boundary-only replanning while still avoiding hard rewrites of the
-    immediate next stop currently being executed by the taxi.
+    Speed improvements vs the original O(N²) double-loop approach:
+      1. SUMO route-time pruning: rank all eligible taxis by their travel time
+         to the request pickup edge (one findRoute call each) and keep only the
+         TOP_K_TAXIS closest.  Taxis that are physically too far to matter are
+         skipped entirely — no insertion computation at all.
+      2. Two-phase insertion: for each kept taxi, Phase 1 finds the best pickup
+         position (O(N) route calls), Phase 2 finds the best dropoff position
+         (O(N) more).  Total O(2N) per taxi vs the old O(N²).
+
+    Total findRoute calls per request:
+      Old: num_taxis × O(N²)   (e.g. 20 taxis × 60 calls = 1200)
+      New: num_taxis × 1 (filter) + TOP_K_TAXIS × O(2N)  (e.g. 20+112 = 132)
     """
+    TOP_K_TAXIS = 8   # keep the 8 closest taxis by SUMO route time to pickup
+
     if eligible_taxi_ids is None:
         eligible_taxi_ids = set(taxi_plans.keys())
     if request_lookup_by_res_id is None:
@@ -367,301 +602,47 @@ def generate_candidates(
     candidates: list[CandidateInsertion] = []
 
     active_vehicle_ids = set(traci.vehicle.getIDList())
+
+    # ── Step 1: rank taxis by SUMO route time to request pickup ──────
+    # One findRoute call per taxi — much cheaper than the old O(N²) full
+    # insertion enumeration done for every taxi.
+    taxi_pickup_times: list[tuple[str, float, str]] = []  # (taxi_id, travel_time, vtype)
     for taxi_id, plan in taxi_plans.items():
         if taxi_id not in eligible_taxi_ids:
             continue
-        # skip taxis that have left the simulation (teleported/finished)
         if taxi_id not in active_vehicle_ids:
+            continue
+        if not plan.current_edge:
             continue
         try:
             vtype = traci.vehicle.getTypeID(taxi_id)
         except traci.TraCIException:
             continue
+        tt = _route_time(plan.current_edge, request.from_edge, vtype)
+        if tt == float("inf"):
+            continue  # genuinely unreachable — skip
+        taxi_pickup_times.append((taxi_id, tt, vtype))
 
-        n = len(plan.stops)
-        req_max_wait = getattr(request, "max_wait", max_wait)
-        req_max_ride_factor = getattr(request, "max_ride_factor", max_ride_factor)
+    # Sort by travel time to pickup; keep only the closest TOP_K_TAXIS
+    taxi_pickup_times.sort(key=lambda x: x[1])
+    top_taxis = taxi_pickup_times[:TOP_K_TAXIS]
 
-        # Freeze the very first committed stop for taxis that already have a
-        # route. New insertions may only affect the suffix after that point.
-        # More permissive freeze rule:
-        # - no stops          -> free insertion anywhere
-        # - first stop DROP   -> allow inserting before it
-        # - first stop PICKUP -> keep the first stop frozen for stability
-        # if n == 0:
-        #     frozen_prefix = 0
-        # elif plan.stops[0].stop_type == StopType.DROPOFF:
-        #     frozen_prefix = 1
-        # else:
-        #     frozen_prefix = 1
-        if n >= MAX_SERVICE_SEQ:
-            continue
-        if n == 0:
-            frozen_prefix = 0
-        else:
-            first_pickup_idx = next(
-                (i for i, s in enumerate(plan.stops) if s.stop_type == StopType.PICKUP),
-                None
-            )
-
-            if first_pickup_idx is None:
-                # only dropoffs remain -> no future pickup to protect
-                frozen_prefix = 0
-            else:
-                # preserve everything up to and including the first planned pickup
-                frozen_prefix = first_pickup_idx + 1
-
-        # Baseline concurrent count = passengers already onboard with no
-        # PICKUP stop remaining (they are in the taxi right now).
-        onboard_req_ids_in_stops = {
-            s.request_id for s in plan.stops if s.stop_type == StopType.PICKUP
-        }
-        # passenger inside the taxi now
-        baseline_onboard = sum(
-            1 for rid in plan.onboard_request_ids
-            if rid not in onboard_req_ids_in_stops
+    # ── Step 2: two-phase insertion for each shortlisted taxi ─────────
+    for taxi_id, _pickup_tt, vtype in top_taxis:
+        plan = taxi_plans[taxi_id]
+        candidate = _two_phase_insertion(
+            request=request,
+            plan=plan,
+            taxi_id=taxi_id,
+            requests=requests,
+            request_lookup_by_res_id=request_lookup_by_res_id,
+            now=now,
+            vtype=vtype,
+            max_ride_factor=max_ride_factor,
+            max_wait=max_wait,
         )
-
-        # Pre-compute original ETAs once per taxi (reused for delay calc)
-        orig_etas = _estimate_eta_chain(plan.current_edge, plan.stops, vtype, now)
-        orig_eta_map = {id(s): orig_etas[i] for i, s in enumerate(plan.stops)}
-
-        for pu_idx in range(frozen_prefix, n + 1):
-            for do_idx in range(pu_idx + 1, n + 2):
-                # Build new stop list with fresh Stop objects so ETAs can be
-                # written back without aliasing the original plan.stops entries.
-                pu_stop = Stop(StopType.PICKUP,  request.request_id,
-                               request.person_id, request.from_edge)
-                do_stop = Stop(StopType.DROPOFF, request.request_id,
-                               request.person_id, request.to_edge)
-
-                new_stops = (plan.stops[:pu_idx] + [pu_stop] +
-                             plan.stops[pu_idx:do_idx - 1] + [do_stop] +
-                             plan.stops[do_idx - 1:])
-
-                etas = _estimate_eta_chain(plan.current_edge, new_stops, vtype, now)
-
-                # ── 1. Capacity check ──────────────────────────────────────
-                # Walk the stop list counting pickups/dropoffs starting from
-                # baseline_onboard (passengers already in vehicle).
-                concurrent = baseline_onboard
-                peak = concurrent
-                for s in new_stops:
-                    concurrent += 1 if s.stop_type == StopType.PICKUP else -1
-                    peak = max(peak, concurrent)
-                if peak > plan.capacity:
-                    # _log(f"TRIGGER PEAK")
-                    continue
-
-                # # ── 2. New passenger pickup wait ───────────────────────────
-                pu_idx_in_new = new_stops.index(pu_stop)
-                pu_eta = etas[pu_idx_in_new]
-                # if pu_eta - request.request_time > req_max_wait:
-                #     # _log(f"TRIGGER PICKUP WAIT")
-                #     continue
-
-                # # ── 3. New passenger ride time ─────────────────────────────
-                do_idx_in_new = new_stops.index(do_stop)
-                do_eta = etas[do_idx_in_new]
-                # actual_ride = do_eta - pu_eta
-                # if request.direct_travel_time > 0:
-                #     if actual_ride > req_max_ride_factor * request.direct_travel_time:
-                #         _log(f"Candidate rejected NEW REQ {request.request_id} on taxi {taxi_id}: \n ride time {actual_ride:.1f}s > {req_max_ride_factor} * {request.direct_travel_time:.1f} \n PU idx={pu_idx} DO idx={do_idx}\nTAXI STOPS: {new_stops}")
-                #         continue
-                new_wait = max(0.0, pu_eta - request.request_time)
-                allowed_new_wait = req_max_wait
-                new_wait_violation = max(0.0, new_wait - allowed_new_wait)
-
-                actual_ride = do_eta - pu_eta
-                allowed_new_ride = (
-                    req_max_ride_factor * request.direct_travel_time
-                    if request.direct_travel_time > 0 else float("inf")
-                )
-                new_ride_violation = max(0.0, actual_ride - allowed_new_ride)
-
-                # ── 4. Existing passenger constraints ──────────────────────
-                # feasible = True
-                max_existing_delay = 0.0
-                total_existing_delay = 0.0
-                max_pickup_delay = 0.0
-                existing_count = 0
-
-                existing_wait_violation_sum = 0.0
-                existing_wait_violation_max = 0.0
-                existing_ride_violation_sum = 0.0
-                existing_ride_violation_max = 0.0
-
-
-                # the following is used to check the feasibility so that:
-                # 1) existing not-yet-picked-up passengers do not exceed max wait
-                # 2) existing passengers do not exceed max ride factor
-                # 3) delay metrics for existing stops are computed
-                for i, s in enumerate(new_stops):
-                    # skip the current new request being inserted
-                    if s.request_id == request.request_id:
-                        continue
-
-                    orig_eta = orig_eta_map.get(id(s))
-                    if orig_eta is None:
-                        continue
-
-                    delay = max(0.0, etas[i] - orig_eta)
-
-                    r = request_lookup_by_res_id.get(s.request_id)
-                    if r is not None:
-                        # --- existing passenger pickup-wait feasibility ---
-                        # only applies to passengers not yet picked up
-                        # if s.stop_type == StopType.PICKUP:
-                        #     req_max_wait_existing = getattr(r, "max_wait", max_wait)
-                        #     pickup_wait = etas[i] - r.request_time
-                        #     if pickup_wait > req_max_wait_existing:
-                        #         _log(
-                        #             f"Candidate rejected BECAUSE EXISTING REQ WAIT VIOLATION: "
-                        #             f"req={s.request_id} wait={pickup_wait:.1f}s > "
-                        #             f"max_wait={req_max_wait_existing:.1f}s"
-                        #         )
-                        #         feasible = False
-                        #         break
-                        #     max_pickup_delay = max(pickup_wait, max_pickup_delay)
-
-                        if s.stop_type == StopType.PICKUP:
-                            req_max_wait_existing = getattr(r, "max_wait", max_wait)
-                            pickup_wait = etas[i] - r.request_time
-                            wait_violation = max(0.0, pickup_wait - req_max_wait_existing)
-
-                            existing_wait_violation_sum += wait_violation
-                            existing_wait_violation_max = max(existing_wait_violation_max, wait_violation)
-                            max_pickup_delay = max(max_pickup_delay, pickup_wait)
-
-                        # --- existing passenger ride-time feasibility ---
-                        # elif s.stop_type == StopType.DROPOFF and r.direct_travel_time > 0:
-                        #     pu_new_eta = next(
-                        #         (etas[j] for j, ss in enumerate(new_stops)
-                        #          if ss.request_id == s.request_id
-                        #          and ss.stop_type == StopType.PICKUP),
-                        #         None
-                        #     )
-                        #     if pu_new_eta is not None:
-                        #         max_allowed_ride = (
-                        #             getattr(r, "max_ride_factor", max_ride_factor)
-                        #             * r.direct_travel_time
-                        #         )
-                        #         actual_ride = etas[i] - pu_new_eta
-                        #         if actual_ride > max_allowed_ride:
-                        #             _log(
-                        #                 f"Candidate rejected BECAUSE EXISTING REQ RIDE VIOLATION: "
-                        #                 f"req={s.request_id} ride={actual_ride:.1f}s > "
-                        #                 f"limit={max_allowed_ride:.1f}s"
-                        #             )
-                        #             feasible = False
-                        #             break
-
-                        elif s.stop_type == StopType.DROPOFF and r.direct_travel_time > 0:
-                            max_allowed_ride = (
-                                getattr(r, "max_ride_factor", max_ride_factor) * r.direct_travel_time
-                            )
-
-                            # Case 1: passenger not yet picked up in this candidate plan
-                            pu_new_eta = next(
-                                (etas[j] for j, ss in enumerate(new_stops)
-                                if ss.request_id == s.request_id
-                                and ss.stop_type == StopType.PICKUP),
-                                None
-                            )
-
-                            if pu_new_eta is not None:
-                                actual_ride_existing = etas[i] - pu_new_eta
-                                ride_violation = max(0.0, actual_ride_existing - max_allowed_ride)
-
-                            # Case 2: passenger already onboard, pickup stop no longer remains
-                            elif getattr(r, "pickup_time", None) is not None:
-                                actual_ride_existing = etas[i] - r.pickup_time
-                                ride_violation = max(0.0, actual_ride_existing - max_allowed_ride)
-
-                            # Case 3: fallback if pickup_time is missing for some reason
-                            # At least penalize the extra delay added to the dropoff itself.
-                            else:
-                                old_dropoff_eta = orig_eta
-                                ride_violation = max(0.0, etas[i] - old_dropoff_eta)
-
-                            existing_ride_violation_sum += ride_violation
-                            existing_ride_violation_max = max(existing_ride_violation_max, ride_violation)
-
-                    max_existing_delay = max(max_existing_delay, delay)
-                    total_existing_delay += delay
-                    existing_count += 1
-
-                # if not feasible:
-                #     continue
-
-                avg_existing_delay = (
-                    total_existing_delay / existing_count
-                    if existing_count else 0.0
-                )
-
-                # measure the extra in vehicle time for passengers
-                added_route_time = _compute_added_existing_passenger_ride_time(
-                    plan=plan,
-                    new_stops=new_stops,
-                    orig_etas=orig_etas,
-                    new_etas=etas,
-                    now=now,
-                )
-
-                # Write computed ETAs back onto the Stop objects so display
-                # shows real values instead of the default 0.0
-                for stop_obj, eta_val in zip(new_stops, etas):
-                    stop_obj.eta = eta_val
-
-                c = CandidateInsertion(
-                    request_id=request.request_id,
-                    taxi_id=taxi_id,
-                    pickup_index=pu_idx,
-                    dropoff_index=do_idx,
-                    resulting_stops=new_stops,
-                    added_route_time=added_route_time,
-                    pickup_eta_new=pu_eta,
-                    dropoff_eta_new=do_eta,
-                    max_existing_delay=max_existing_delay,
-                    # can consider not using avg existing delay because it could be represented by 
-                    # added_route_time ady
-                    avg_existing_delay=avg_existing_delay,
-                    max_pickup_delay=max_pickup_delay,
-                    new_wait_violation=new_wait_violation,
-                    new_ride_violation=new_ride_violation,
-                    existing_wait_violation_sum=existing_wait_violation_sum,
-                    existing_wait_violation_max=existing_wait_violation_max,
-                    existing_ride_violation_sum=existing_ride_violation_sum,
-                    existing_ride_violation_max=existing_ride_violation_max,
-                    is_feasible=True,
-                )
-                candidates.append(c)
-
-    # ── Per-taxi candidate capping ──────────────────────────────────
-    # A taxi with N existing stops generates O(N²) insertion candidates.
-    # An idle taxi generates exactly 1. Without capping, the candidate
-    # set is heavily skewed toward busy taxis, biasing both random
-    # exploration and greedy action selection.
-    #
-    # Fix: keep only the top-K candidates per taxi, ranked by a quick
-    # heuristic (low added route time + low pickup ETA = best).
-    # This bounds the total set to ≤ K*num_taxis + 1 (defer).
-    MAX_CANDIDATES_PER_TAXI = 5
-    from collections import defaultdict
-    taxi_groups: dict[str, list[CandidateInsertion]] = defaultdict(list)
-    for c in candidates:
-        taxi_groups[c.taxi_id].append(c)
-
-    capped: list[CandidateInsertion] = []
-    for taxi_id, group in taxi_groups.items():
-        if len(group) <= MAX_CANDIDATES_PER_TAXI:
-            capped.extend(group)
-        else:
-            # Quick rank: prefer candidates with low added route time
-            # and early pickup (i.e., short wait for the new passenger)
-            group.sort(key=lambda c: c.added_route_time + 0.5 * (c.pickup_eta_new - now))
-            capped.extend(group[:MAX_CANDIDATES_PER_TAXI])
-    candidates = capped
+        if candidate is not None:
+            candidates.append(candidate)
 
     # always include DEFER
     candidates.append(CandidateInsertion.make_defer(request.request_id))
@@ -1911,6 +1892,18 @@ class HeuristicDispatcher:
             min_expected = traci.simulation.getMinExpectedNumber()
         except traci.TraCIException:
             min_expected = 1
+
+        # min_expected counts running vehicles + persons still expected
+        # (including those scheduled to depart later).  Taxis whose
+        # initial trip is complete are NOT counted, so min_expected == 0
+        # truly means no more persons will arrive.
+        #
+        # However, min_expected alone is not enough: we must also ensure
+        # all tracked requests have been fully served.  And we must NOT
+        # terminate before any requests have been tracked (min_expected
+        # can momentarily be 0 between incremental route-file loads).
+        if not self.requests:
+            return False
 
         return (
             min_expected == 0

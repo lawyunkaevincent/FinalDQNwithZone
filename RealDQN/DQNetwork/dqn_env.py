@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
 import traci
 
-from DRTDataclass import CandidateInsertion, RequestStatus, TickContext, TickOutcome
+from DRTDataclass import CandidateInsertion, GlobalStateSummary, RequestStatus, TickContext, TickOutcome
 from dispatcher import (
     _detect_events,
     _eligible_taxis_for_tick,
@@ -16,6 +18,26 @@ from dispatcher import (
 from dispatcher_env import RefactoredDRTEnvironment
 from drt_policy_types import DecisionPoint
 from reward_shaping import compute_shaped_reward_v2
+
+# ---------------------------------------------------------------------------
+# Optional spatial state tracker from DeepPoolZone
+# ---------------------------------------------------------------------------
+# ZoneStateTracker builds the (2, grid_rows, grid_cols) demand/supply grid
+# used by the CNN in DeepPoolZone.  We reuse it here to attach a flattened
+# spatial context to every GlobalStateSummary, giving the insertion DQN the
+# same spatial awareness as the zone DQN.
+#
+# Import is optional: if the DeepPoolZone folder or net.xml path is not
+# available, spatial features are simply omitted (spatial_grid stays None).
+try:
+    _ZONE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "DeepPoolZone")
+    if _ZONE_DIR not in sys.path:
+        sys.path.insert(0, _ZONE_DIR)
+    from zone_map import ZoneMap
+    from zone_state import ZoneStateTracker
+    _ZONE_IMPORTS_OK = True
+except Exception:
+    _ZONE_IMPORTS_OK = False
 
 
 @dataclass
@@ -34,7 +56,16 @@ class DQNStepEnvironment(RefactoredDRTEnvironment):
     transitions well-defined.
     """
 
-    def __init__(self, *args, reward_weights: dict | None = None, verbose: bool = False, **kwargs):
+    def __init__(
+        self,
+        *args,
+        reward_weights: dict | None = None,
+        verbose: bool = False,
+        net_xml_path: str | None = None,
+        zone_grid_rows: int = 7,
+        zone_grid_cols: int = 10,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.verbose = verbose
         self.reward_weights = reward_weights or {}
@@ -44,6 +75,26 @@ class DQNStepEnvironment(RefactoredDRTEnvironment):
         # advances, so the agent sees the full pending demand at each tick.
         self._decision_queue: list[tuple[str, float]] = []
         self._tick_context_cache: TickContext | None = None
+
+        # Spatial demand/supply grid (optional — requires net_xml_path + DeepPoolZone)
+        self._state_tracker: Optional[object] = None   # ZoneStateTracker | None
+        if net_xml_path and _ZONE_IMPORTS_OK:
+            try:
+                zone_map = ZoneMap(net_xml_path, grid_cols=zone_grid_cols, grid_rows=zone_grid_rows)
+                self._state_tracker = ZoneStateTracker(zone_map, normalise=True)
+                print(f"[DQNStepEnv] ZoneStateTracker ready ({zone_grid_rows}×{zone_grid_cols} grid, "
+                      f"spatial_dim={zone_grid_rows * zone_grid_cols * 2})")
+            except Exception as exc:
+                print(f"[DQNStepEnv] ZoneStateTracker init failed: {exc} — spatial features disabled")
+        elif net_xml_path and not _ZONE_IMPORTS_OK:
+            print("[DQNStepEnv] DeepPoolZone imports unavailable — spatial features disabled")
+
+    def build_global_state_summary(self, now: float) -> GlobalStateSummary:
+        """Extend parent summary with spatial demand/supply grid when available."""
+        summary = super().build_global_state_summary(now)
+        if self._state_tracker is not None:
+            summary.spatial_grid = self._state_tracker.build_state(self.taxi_plans, self.requests)
+        return summary
 
     def reset_episode(self) -> DecisionPoint | None:
         self.start()

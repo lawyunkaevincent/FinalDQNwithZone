@@ -18,7 +18,7 @@ from dqn_env import DQNStepEnvironment
 from dispatcher import setup_logger
 from feature_extractor import flatten_decision_features
 from q_network import ParametricQNetwork, TaxiFairQNetwork
-from replay_buffer import ReplayBuffer, Transition
+from replay_buffer import NStepBuffer, ReplayBuffer, Transition
 from reward_shaping import compute_shaped_reward_v2
 
 
@@ -192,11 +192,21 @@ class DQNAgent:
             return self._fair_random_action(valid_indices, decision_point.candidate_actions)
         return int(np.argmax(scores))
 
-    def train_step(self, replay: ReplayBuffer, batch_size: int) -> dict[str, float]:
-        """Single gradient update. Returns dict with loss and Q-value stats."""
+    def train_step(
+        self, replay: ReplayBuffer, batch_size: int, n_steps: int = 1
+    ) -> dict[str, float]:
+        """Single gradient update. Returns dict with loss and Q-value stats.
+
+        n_steps: the N used by NStepBuffer.  batch.rewards already contains
+                 the N-step discounted return G_t, so the bootstrap target uses
+                 γ^N instead of γ:
+                     target = G_t + γ^N · (1 − done) · max Q(s_{t+N})
+        """
         batch = replay.sample(batch_size, self.device)
         q_values, _ = self.online_net(batch.states)
         q_sa = q_values.gather(1, batch.actions.unsqueeze(1)).squeeze(1)
+
+        gamma_n = self.gamma ** n_steps  # γ^N for N-step bootstrap
 
         with torch.no_grad():
             # Double DQN: online net selects action, target net evaluates it
@@ -205,7 +215,7 @@ class DQNAgent:
             next_q_target, _ = self.target_net(batch.next_states)
             next_q = next_q_target.gather(1, next_actions).squeeze(1)
             next_q = next_q * batch.next_state_exists
-            targets = batch.rewards + self.gamma * (1.0 - batch.dones) * next_q
+            targets = batch.rewards + gamma_n * (1.0 - batch.dones) * next_q
 
         loss = F.smooth_l1_loss(q_sa, targets)
         self.optimizer.zero_grad()
@@ -271,11 +281,13 @@ def summarize_env(env: DQNStepEnvironment) -> dict[str, float]:
 
 
 def evaluate_policy(
-    cfg: str, step_length: float, use_gui: bool, agent: DQNAgent
+    cfg: str, step_length: float, use_gui: bool, agent: DQNAgent,
+    net_xml_path: str | None = None,
 ) -> dict[str, float]:
     env = DQNStepEnvironment(
         cfg_path=cfg, step_length=step_length, use_gui=use_gui,
         policy=None, dataset_logger=None, verbose=False,
+        net_xml_path=net_xml_path,
     )
     total_reward = 0.0
     steps = 0
@@ -313,6 +325,9 @@ def main() -> None:
         description="DQN training with shaped reward and LR schedule."
     )
     parser.add_argument("--cfg", required=True)
+    parser.add_argument("--net", default=None,
+                        help="Path to .net.xml for spatial demand/supply grid features. "
+                             "If omitted, spatial features are disabled.")
     parser.add_argument("--imitation-model-dir", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--episodes", type=int, default=100)
@@ -350,6 +365,12 @@ def main() -> None:
         "--reward-clip", type=float, default=5.0,
         help="Clip shaped rewards to [-clip, +clip] to stabilise Q-targets."
     )
+    parser.add_argument(
+        "--n-step", type=int, default=5,
+        help="N-step return horizon.  Rewards are accumulated over N decisions "
+             "before being stored in the replay buffer, giving better credit "
+             "assignment for temporally distant outcomes.  Default: 5."
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--step-length", type=float, default=1.0)
     parser.add_argument("--device", default=None)
@@ -384,6 +405,15 @@ def main() -> None:
     hidden_dims = list(metadata.get("hidden_dims", [256, 128]))
     dropout = float(metadata.get("dropout", 0.1))
     input_dim = int(metadata.get("input_dim", len(feature_columns)))
+
+    # If spatial features are enabled, extend input_dim by the flattened grid size.
+    # The first Linear layer of TaxiFairQNetwork will not warm-start (shape mismatch),
+    # but all subsequent layers still load correctly via strict=False.
+    SPATIAL_DIM = 7 * 10 * 2  # 140  (grid_rows × grid_cols × channels)
+    use_spatial = bool(args.net)
+    if use_spatial:
+        input_dim += SPATIAL_DIM
+        print(f"[Train] Spatial features enabled (+{SPATIAL_DIM} dims) → input_dim={input_dim}")
 
     device = torch.device(
         args.device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -483,6 +513,7 @@ def main() -> None:
             policy=None,
             dataset_logger=None,
             verbose=False,
+            net_xml_path=args.net,
         )
         total_reward = 0.0
         losses: list[float] = []
@@ -491,6 +522,7 @@ def main() -> None:
         q_mins: list[float] = []
         target_means: list[float] = []
         steps = 0
+        n_step_buf = NStepBuffer(n_steps=args.n_step, gamma=args.gamma)
 
         try:
             if is_warmup:
@@ -536,15 +568,18 @@ def main() -> None:
                     else agent.decision_to_matrix(result.next_decision, env.taxi_plans)
                 )
 
-                replay.add(
-                    Transition(
-                        state=state,
-                        action_index=action_idx,
-                        reward=shaped_r,
-                        next_state=next_state,
-                        done=bool(result.done),
-                    )
-                )
+                # Push 1-step transition into N-step buffer; it emits completed
+                # N-step transitions (with discounted return G_t already baked in)
+                # into the replay buffer as they become ready.
+                n_step_buf.push(Transition(
+                    state=state,
+                    action_index=action_idx,
+                    reward=shaped_r,
+                    next_state=next_state,
+                    done=bool(result.done),
+                ))
+                for nst in n_step_buf.drain_ready():
+                    replay.add(nst)
 
                 total_reward += shaped_r
                 steps += 1
@@ -556,7 +591,7 @@ def main() -> None:
                     and len(replay) >= args.batch_size
                     and global_decision_count % args.train_every == 0
                 ):
-                    train_info = agent.train_step(replay, args.batch_size)
+                    train_info = agent.train_step(replay, args.batch_size, n_steps=args.n_step)
                     losses.append(train_info["loss"])
                     q_means.append(train_info["q_mean"])
                     q_maxs.append(train_info["q_max"])
@@ -617,7 +652,7 @@ def main() -> None:
         if not is_warmup and (
             episode % args.eval_every == 0 or episode == ep_end
         ):
-            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent)
+            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net)
             row = history[-1]
             for k, v in eval_summary.items():
                 row[f"eval_{k}"] = v

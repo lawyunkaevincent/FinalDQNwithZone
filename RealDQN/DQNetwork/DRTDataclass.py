@@ -419,6 +419,10 @@ class GlobalStateSummary:
     avg_occupancy:       float = 0.0  # mean onboard_count / capacity across fleet
     fleet_utilization:   float = 0.0  # fraction of taxis not idle
     recent_demand_rate:  float = 0.0  # requests arrived in last 60 s
+    # Optional spatial demand/supply grid from ZoneStateTracker.
+    # Shape (2, grid_rows, grid_cols), values in [0, 1].
+    # None when ZoneStateTracker is not configured.
+    spatial_grid: object = None       # np.ndarray | None (avoid numpy import here)
 
 
 # ---------------------------------------------------------------------------

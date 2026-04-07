@@ -67,7 +67,7 @@ def compute_shaped_reward_v2(
         if request is not None and request.direct_travel_time > 0:
             predicted_ride = chosen_candidate.dropoff_eta_new - chosen_candidate.pickup_eta_new
             excess_ride = max(0.0, predicted_ride - request.direct_travel_time)
-            excess_ride_penalty = 2.0 * (excess_ride / 200.0)
+            excess_ride_penalty = 3.0 * (excess_ride / 200.0)
 
     # ────────────────────────────────────────────────────────
     # 3. EXISTING PASSENGER DELAY (secondary)

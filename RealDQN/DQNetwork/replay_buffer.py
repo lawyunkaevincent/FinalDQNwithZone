@@ -9,6 +9,91 @@ import numpy as np
 import torch
 
 
+# ---------------------------------------------------------------------------
+# N-step return buffer
+# ---------------------------------------------------------------------------
+
+class NStepBuffer:
+    """
+    Converts 1-step transitions into N-step return transitions before they
+    enter the main ReplayBuffer.
+
+    For each step t, once N future rewards are known:
+        G_t = r_t + γ·r_{t+1} + … + γ^{N-1}·r_{t+N-1}
+    The stored transition is (s_t, a_t, G_t, s_{t+N}, done_{t+N}).
+
+    At episode boundaries (done=True), the remaining buffered transitions are
+    flushed with a shorter-than-N horizon (the episode ended early).
+
+    Usage in the training loop:
+        n_buf = NStepBuffer(n_steps=5, gamma=0.95)
+        ...
+        n_buf.push(Transition(state, action, reward, next_state, done))
+        for t in n_buf.drain_ready():
+            replay.add(t)
+        # After the episode loop, drain any remaining transitions:
+        for t in n_buf.drain_ready():
+            replay.add(t)
+
+    The Q-target must then use γ^N instead of γ:
+        target = G_t + γ^N · (1 − done) · max Q(s_{t+N})
+    Pass n_steps to DQNAgent.train_step so it applies the correct exponent.
+    """
+
+    def __init__(self, n_steps: int, gamma: float) -> None:
+        self.n_steps = n_steps
+        self.gamma = gamma
+        self._pending: deque[Transition] = deque()
+        self._ready: list[Transition] = []
+
+    # ------------------------------------------------------------------
+
+    def push(self, t: Transition) -> None:
+        """Add a 1-step transition. Call drain_ready() afterwards."""
+        self._pending.append(t)
+        if t.done:
+            self._flush_episode()
+        elif len(self._pending) >= self.n_steps:
+            self._emit_oldest()
+
+    def drain_ready(self) -> list[Transition]:
+        """Return all completed N-step transitions and clear the list."""
+        ready = self._ready
+        self._ready = []
+        return ready
+
+    # ------------------------------------------------------------------
+
+    def _emit_oldest(self) -> None:
+        """Emit an N-step transition rooted at the oldest pending entry."""
+        buf = list(self._pending)
+        G = sum((self.gamma ** k) * buf[k].reward for k in range(self.n_steps))
+        last = buf[self.n_steps - 1]
+        self._ready.append(Transition(
+            state=buf[0].state,
+            action_index=buf[0].action_index,
+            reward=G,
+            next_state=last.next_state,
+            done=last.done,
+        ))
+        self._pending.popleft()
+
+    def _flush_episode(self) -> None:
+        """Episode ended — emit all remaining pending transitions with shorter horizons."""
+        buf = list(self._pending)
+        n = len(buf)
+        for start in range(n):
+            G = sum((self.gamma ** k) * buf[start + k].reward for k in range(n - start))
+            self._ready.append(Transition(
+                state=buf[start].state,
+                action_index=buf[start].action_index,
+                reward=G,
+                next_state=None,   # episode ended, no valid next state
+                done=True,
+            ))
+        self._pending.clear()
+
+
 @dataclass
 class Transition:
     state: np.ndarray

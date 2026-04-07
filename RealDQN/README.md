@@ -83,3 +83,15 @@ want the code to focus on create better waiting time and detour time and give ot
 In dqn_env.py:227-231, only the single longest-waiting request gets a decision point per tick. With 2000 requests and 15 taxis, the agent is making sequential decisions that don't account for batch-level optimization. This is fine architecturally, but it means the agent makes ~2000 sequential greedy decisions, and the log shows taxis accumulating 7-11 stops with excess ride times of 1000-1500 seconds — passengers riding 5-6x their direct route time.
 
 python train_dqn.py  --cfg D:\FYP\DQNLargeScale1\SunwaySmallMap\osm.sumocfg --imitation-model-dir artifacts\imitation_model --output-dir artifacts\dqn_model --resume-from artifacts\dqn_model --episodes 150
+
+
+How to run
+Without spatial features (same as before, just faster + dueling + N-step):
+
+
+python train_dqn.py --cfg path/to/osm.sumocfg --imitation-model-dir ... --output-dir ...
+With spatial features (adds 140-dim spatial context):
+
+
+python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 100 --warmup-episodes 3 --epsilon-start 0.1 --epsilon-end 0.01 --lr 1e-4 --lr-min 1e-5 --tau 0.003 --train-every 4 --gamma 0.85 --eval-every 5 --n-step 5 --resume-from D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model
+Note on warm start with spatial features: the first Linear layer goes from 48→256 to 188→256, so it won't load from the imitation model. All deeper layers still warm-start. You may want to add 1-2 extra warmup episodes (--warmup-episodes 3) to compensate.

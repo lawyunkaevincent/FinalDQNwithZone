@@ -151,4 +151,11 @@ def flatten_decision_features(
     row.update(encode_global_state(summary))
     row.update(encode_request_features(request, now))
     row.update(encode_candidate_features(candidate, request, taxi_plans, now))
+    # Spatial demand/supply grid from ZoneStateTracker (shape 2×R×C, values in [0,1]).
+    # Appended AFTER the scaler-normalised features so the existing scaler is unchanged.
+    # Named "spatial_0" … "spatial_139" (for a 2×7×10 grid = 140 features).
+    if summary.spatial_grid is not None:
+        flat = summary.spatial_grid.flatten()
+        for i, v in enumerate(flat):
+            row[f"spatial_{i}"] = float(v)
     return row
