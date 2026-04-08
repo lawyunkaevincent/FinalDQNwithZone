@@ -19,7 +19,7 @@ from dispatcher import setup_logger
 from feature_extractor import flatten_decision_features
 from q_network import ParametricQNetwork, TaxiFairQNetwork
 from replay_buffer import NStepBuffer, ReplayBuffer, Transition
-from reward_shaping import compute_shaped_reward_v2
+from reward_shaping import compute_shaped_reward_v2, compute_shaped_reward_v3
 
 
 def set_seed(seed: int) -> None:
@@ -283,7 +283,10 @@ def summarize_env(env: DQNStepEnvironment) -> dict[str, float]:
 def evaluate_policy(
     cfg: str, step_length: float, use_gui: bool, agent: DQNAgent,
     net_xml_path: str | None = None,
+    reward_fn=compute_shaped_reward_v2,
 ) -> dict[str, float]:
+    if reward_fn is None:
+        reward_fn = compute_shaped_reward_v2
     env = DQNStepEnvironment(
         cfg_path=cfg, step_length=step_length, use_gui=use_gui,
         policy=None, dataset_logger=None, verbose=False,
@@ -298,7 +301,7 @@ def evaluate_policy(
             action = agent.select_action(state, decision, epsilon=0.0)
             prev_decision = decision  # save before step overwrites it
             result = env.step_decision(action)
-            shaped = compute_shaped_reward_v2(
+            shaped = reward_fn(
                 env.accumulator,
                 env.accumulator.elapsed_time,
                 bool(result.info.get("chosen_is_defer", False)),
@@ -383,7 +386,38 @@ def main() -> None:
              " numbering from the previous training_history.csv."
              " If omitted, starts fresh from the imitation model."
     )
+    parser.add_argument(
+        "--wait-target", type=float, default=None,
+        help="Target avg_wait_until_pickup (seconds). When set, enables v3"
+             " adaptive reward shaping that penalises decisions pushing wait"
+             " above this target. Must be used together with --ride-time-target."
+    )
+    parser.add_argument(
+        "--ride-time-target", type=float, default=None,
+        help="Target total ride time (seconds). The excess ride time target"
+             " is computed per-request as (ride_time_target - direct_travel_time)."
+             " Must be used together with --wait-target."
+    )
     args = parser.parse_args()
+
+    if (args.wait_target is None) != (args.ride_time_target is None):
+        parser.error("--wait-target and --ride-time-target must be used together.")
+
+    # Build reward function — v3 if targets provided, else v2
+    if args.wait_target is not None:
+        def compute_reward(accumulator, elapsed_time, chosen_is_defer,
+                           chosen_candidate=None, request=None, requests_dict=None):
+            return compute_shaped_reward_v3(
+                accumulator, elapsed_time, chosen_is_defer,
+                chosen_candidate=chosen_candidate,
+                request=request, requests_dict=requests_dict,
+                wait_target=args.wait_target,
+                ride_time_target=args.ride_time_target,
+            )
+        print(f"Reward: v3 adaptive (wait_target={args.wait_target}s, ride_time_target={args.ride_time_target}s)")
+    else:
+        compute_reward = compute_shaped_reward_v2
+        print("Reward: v2 (fixed weights)")
 
     set_seed(args.seed)
     output_dir = Path(args.output_dir)
@@ -551,7 +585,7 @@ def main() -> None:
                         flush=True,
                     )
 
-                shaped_r = compute_shaped_reward_v2(
+                shaped_r = compute_reward(
                     env.accumulator,
                     env.accumulator.elapsed_time,
                     bool(result.info.get("chosen_is_defer", False)),
@@ -652,7 +686,7 @@ def main() -> None:
         if not is_warmup and (
             episode % args.eval_every == 0 or episode == ep_end
         ):
-            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net)
+            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net, reward_fn=compute_reward)
             row = history[-1]
             for k, v in eval_summary.items():
                 row[f"eval_{k}"] = v
