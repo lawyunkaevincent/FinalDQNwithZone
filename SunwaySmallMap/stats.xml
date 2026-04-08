@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-04-08T13:15:28.769112+08:00 by Eclipse SUMO sumo 1.26.0
+<!-- generated on 2026-04-08T15:43:56.834759+08:00 by Eclipse SUMO sumo 1.26.0
 <sumoConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/sumoConfiguration.xsd">
 
     <input>
@@ -39,7 +39,7 @@
     </taxi_device>
 
     <traci_server>
-        <remote-port value="52080"/>
+        <remote-port value="64730"/>
     </traci_server>
 
     <gui_only>

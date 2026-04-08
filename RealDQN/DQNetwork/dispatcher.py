@@ -592,7 +592,7 @@ def generate_candidates(
       Old: num_taxis × O(N²)   (e.g. 20 taxis × 60 calls = 1200)
       New: num_taxis × 1 (filter) + TOP_K_TAXIS × O(2N)  (e.g. 20+112 = 132)
     """
-    TOP_K_TAXIS = 8   # keep the 8 closest taxis by SUMO route time to pickup
+    NEAREST_FRACTION = 0.75  # consider only the 75% nearest taxis
 
     if eligible_taxi_ids is None:
         eligible_taxi_ids = set(taxi_plans.keys())
@@ -623,9 +623,10 @@ def generate_candidates(
             continue  # genuinely unreachable — skip
         taxi_pickup_times.append((taxi_id, tt, vtype))
 
-    # Sort by travel time to pickup; keep only the closest TOP_K_TAXIS
+    # Sort by travel time to pickup; keep only the nearest 75%
     taxi_pickup_times.sort(key=lambda x: x[1])
-    top_taxis = taxi_pickup_times[:TOP_K_TAXIS]
+    top_k = max(1, int(len(taxi_pickup_times) * NEAREST_FRACTION))
+    top_taxis = taxi_pickup_times[:top_k]
 
     # ── Step 2: two-phase insertion for each shortlisted taxi ─────────
     for taxi_id, _pickup_tt, vtype in top_taxis:

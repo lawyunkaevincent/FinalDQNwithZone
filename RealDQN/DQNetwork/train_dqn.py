@@ -284,6 +284,7 @@ def evaluate_policy(
     cfg: str, step_length: float, use_gui: bool, agent: DQNAgent,
     net_xml_path: str | None = None,
     reward_fn=compute_shaped_reward_v2,
+    reward_clip: float = 5.0,
 ) -> dict[str, float]:
     if reward_fn is None:
         reward_fn = compute_shaped_reward_v2
@@ -309,6 +310,7 @@ def evaluate_policy(
                 request=prev_decision.request,
                 requests_dict=env.requests,
             )
+            shaped = max(-reward_clip, min(reward_clip, shaped))
             total_reward += shaped
             steps += 1
             decision = None if result.done else result.next_decision
@@ -686,7 +688,7 @@ def main() -> None:
         if not is_warmup and (
             episode % args.eval_every == 0 or episode == ep_end
         ):
-            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net, reward_fn=compute_reward)
+            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net, reward_fn=compute_reward, reward_clip=args.reward_clip)
             row = history[-1]
             for k, v in eval_summary.items():
                 row[f"eval_{k}"] = v
