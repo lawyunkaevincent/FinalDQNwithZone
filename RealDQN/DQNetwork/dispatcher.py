@@ -342,6 +342,247 @@ def _print_all_raw_candidates(
     _log("  └" + "─" * 70)
 
 
+def _multi_objective_insertion(
+    request: Request,
+    plan: TaxiPlan,
+    taxi_id: str,
+    requests: dict[str, Request],
+    request_lookup_by_res_id: dict[str, Request],
+    now: float,
+    vtype: str,
+    max_ride_factor: float = 1.5,
+    max_wait: float = 300.0,
+) -> list[CandidateInsertion]:
+    """
+    Generate up to 3 distinct CandidateInsertions for a single taxi,
+    each optimised for a different objective:
+      1. Best by total plan completion time (same as _two_phase_insertion)
+      2. Best by new passenger ride time (lowest excess ride)
+      3. Best by minimum disruption to existing passengers
+
+    This gives the DQN agent the ability to trade off between
+    system-wide efficiency and per-passenger quality.
+    """
+    all_insertions = _enumerate_feasible_insertions(
+        request, plan, taxi_id, requests, request_lookup_by_res_id,
+        now, vtype, max_ride_factor, max_wait,
+    )
+    if not all_insertions:
+        return []
+
+    # Pick best by each objective (deduplicate by (pickup_index, dropoff_index))
+    seen: set[tuple[int, int]] = set()
+    results: list[CandidateInsertion] = []
+
+    # Objective 1: best completion time (lowest ETA of last stop)
+    by_completion = min(all_insertions, key=lambda c: c.dropoff_eta_new + sum(
+        s.eta for s in c.resulting_stops if s.eta is not None
+    ) / max(1, len(c.resulting_stops)))
+    key = (by_completion.pickup_index, by_completion.dropoff_index)
+    seen.add(key)
+    results.append(by_completion)
+
+    # Objective 2: best new passenger ride time
+    by_ride = min(all_insertions, key=lambda c: c.dropoff_eta_new - c.pickup_eta_new)
+    key = (by_ride.pickup_index, by_ride.dropoff_index)
+    if key not in seen:
+        seen.add(key)
+        results.append(by_ride)
+
+    # Objective 3: least disruption to existing passengers
+    by_delay = min(all_insertions, key=lambda c: c.max_existing_delay)
+    key = (by_delay.pickup_index, by_delay.dropoff_index)
+    if key not in seen:
+        seen.add(key)
+        results.append(by_delay)
+
+    return results
+
+
+def _enumerate_feasible_insertions(
+    request: Request,
+    plan: TaxiPlan,
+    taxi_id: str,
+    requests: dict[str, Request],
+    request_lookup_by_res_id: dict[str, Request],
+    now: float,
+    vtype: str,
+    max_ride_factor: float = 1.5,
+    max_wait: float = 300.0,
+) -> list[CandidateInsertion]:
+    """
+    Enumerate ALL feasible (pickup, dropoff) insertion pairs for one taxi.
+    Returns a list of CandidateInsertions with full violation metrics.
+
+    For taxis with many existing stops (>6), falls back to the cheaper
+    _two_phase_insertion to avoid excessive route calls.
+    """
+    existing_stops = plan.stops
+
+    # For busy taxis, full enumeration is O(N²) route calls — too slow.
+    # Fall back to the single-best two-phase insertion.
+    if len(existing_stops) > 6:
+        single = _two_phase_insertion(
+            request, plan, taxi_id, requests, request_lookup_by_res_id,
+            now, vtype, max_ride_factor, max_wait,
+        )
+        return [single] if single is not None else []
+    n = len(existing_stops)
+
+    if n >= MAX_SERVICE_SEQ:
+        return []
+
+    # Frozen prefix
+    if n == 0:
+        frozen_prefix = 0
+    else:
+        first_pu_idx = next(
+            (i for i, s in enumerate(existing_stops) if s.stop_type == StopType.PICKUP),
+            None,
+        )
+        frozen_prefix = (first_pu_idx + 1) if first_pu_idx is not None else 0
+
+    onboard_ids_in_stops = {s.request_id for s in existing_stops if s.stop_type == StopType.PICKUP}
+    baseline_onboard = sum(
+        1 for rid in plan.onboard_request_ids if rid not in onboard_ids_in_stops
+    )
+
+    req_max_wait = getattr(request, "max_wait", max_wait)
+    req_max_ride = getattr(request, "max_ride_factor", max_ride_factor)
+
+    orig_etas = _estimate_eta_chain(plan.current_edge, existing_stops, vtype, now)
+    if existing_stops and not orig_etas:
+        return []
+
+    baseline_eta_map: dict[tuple[str, StopType], float] = {
+        (s.request_id, s.stop_type): orig_etas[i]
+        for i, s in enumerate(existing_stops)
+    }
+
+    candidates: list[CandidateInsertion] = []
+
+    for pu_idx in range(frozen_prefix, n + 1):
+        # Capacity check
+        occ = baseline_onboard
+        for s in existing_stops[:pu_idx]:
+            occ += 1 if s.stop_type == StopType.PICKUP else -1
+        if occ + 1 > plan.capacity:
+            continue
+
+        pu_stop = Stop(StopType.PICKUP, request.request_id, request.person_id, request.from_edge)
+        pu_trial = (
+            [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in existing_stops[:pu_idx]]
+            + [pu_stop]
+            + [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in existing_stops[pu_idx:]]
+        )
+
+        for do_offset in range(1, len(pu_trial) - pu_idx + 1):
+            do_idx = pu_idx + do_offset
+            do_stop = Stop(StopType.DROPOFF, request.request_id, request.person_id, request.to_edge)
+            trial = (
+                [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in pu_trial[:do_idx]]
+                + [do_stop]
+                + [Stop(s.stop_type, s.request_id, s.person_id, s.edge_id) for s in pu_trial[do_idx:]]
+            )
+            etas = _estimate_eta_chain(plan.current_edge, trial, vtype, now)
+            if not etas:
+                continue
+
+            # Apply ETAs
+            for stop, eta in zip(trial, etas):
+                stop.eta = eta
+
+            pu_eta = etas[pu_idx]
+            do_eta = etas[do_idx]
+
+            # Compute violation metrics (same as _two_phase_insertion)
+            new_wait = max(0.0, pu_eta - request.request_time)
+            new_wait_violation = max(0.0, new_wait - req_max_wait)
+            actual_ride = do_eta - pu_eta
+            allowed_ride = (
+                req_max_ride * request.direct_travel_time
+                if request.direct_travel_time > 0 else float("inf")
+            )
+            new_ride_violation = max(0.0, actual_ride - allowed_ride)
+
+            max_existing_delay = 0.0
+            total_existing_delay = 0.0
+            max_pickup_delay = 0.0
+            existing_count = 0
+            exist_wait_viol_sum = 0.0
+            exist_wait_viol_max = 0.0
+            exist_ride_viol_sum = 0.0
+            exist_ride_viol_max = 0.0
+
+            for i, s in enumerate(trial):
+                if s.request_id == request.request_id:
+                    continue
+                orig_eta = baseline_eta_map.get((s.request_id, s.stop_type))
+                if orig_eta is None:
+                    continue
+                delay = max(0.0, etas[i] - orig_eta)
+                r = request_lookup_by_res_id.get(s.request_id)
+                if r is not None:
+                    if s.stop_type == StopType.PICKUP:
+                        rmw = getattr(r, "max_wait", max_wait)
+                        pw = etas[i] - r.request_time
+                        wv = max(0.0, pw - rmw)
+                        exist_wait_viol_sum += wv
+                        exist_wait_viol_max = max(exist_wait_viol_max, wv)
+                        max_pickup_delay = max(max_pickup_delay, pw)
+                    elif s.stop_type == StopType.DROPOFF and r.direct_travel_time > 0:
+                        max_allowed_ride = getattr(r, "max_ride_factor", max_ride_factor) * r.direct_travel_time
+                        pu_new_eta = next(
+                            (etas[j] for j, ss in enumerate(trial)
+                             if ss.request_id == s.request_id and ss.stop_type == StopType.PICKUP),
+                            None,
+                        )
+                        if pu_new_eta is not None:
+                            rv = max(0.0, (etas[i] - pu_new_eta) - max_allowed_ride)
+                        elif getattr(r, "pickup_time", None) is not None:
+                            rv = max(0.0, (etas[i] - r.pickup_time) - max_allowed_ride)
+                        else:
+                            rv = max(0.0, etas[i] - orig_eta)
+                        exist_ride_viol_sum += rv
+                        exist_ride_viol_max = max(exist_ride_viol_max, rv)
+                max_existing_delay = max(max_existing_delay, delay)
+                total_existing_delay += delay
+                existing_count += 1
+
+            avg_existing_delay = total_existing_delay / existing_count if existing_count else 0.0
+
+            added_route_time = _compute_added_existing_passenger_ride_time(
+                plan=plan,
+                new_stops=trial,
+                orig_etas=orig_etas,
+                new_etas=etas,
+                now=now,
+            )
+
+            candidates.append(CandidateInsertion(
+                request_id=request.request_id,
+                taxi_id=taxi_id,
+                pickup_index=pu_idx,
+                dropoff_index=do_idx,
+                resulting_stops=trial,
+                added_route_time=added_route_time,
+                pickup_eta_new=pu_eta,
+                dropoff_eta_new=do_eta,
+                max_existing_delay=max_existing_delay,
+                avg_existing_delay=avg_existing_delay,
+                max_pickup_delay=max_pickup_delay,
+                new_wait_violation=new_wait_violation,
+                new_ride_violation=new_ride_violation,
+                existing_wait_violation_sum=exist_wait_viol_sum,
+                existing_wait_violation_max=exist_wait_viol_max,
+                existing_ride_violation_sum=exist_ride_viol_sum,
+                existing_ride_violation_max=exist_ride_viol_max,
+                is_feasible=True,
+            ))
+
+    return candidates
+
+
 def _two_phase_insertion(
     request: Request,
     plan: TaxiPlan,
@@ -575,22 +816,16 @@ def generate_candidates(
     max_wait: float = 300.0,
 ) -> list[CandidateInsertion]:
     """
-    For the given request, generate one CandidateInsertion per eligible taxi
-    using the two-phase insertion algorithm (DeepPool paper), plus a DEFER
-    pseudo-action.
+    For the given request, generate up to 3 CandidateInsertions per eligible
+    taxi (best completion, best ride time, least disruption), plus a DEFER
+    pseudo-action.  This gives the DQN agent the ability to trade off between
+    system efficiency and per-passenger quality.
 
-    Speed improvements vs the original O(N²) double-loop approach:
-      1. SUMO route-time pruning: rank all eligible taxis by their travel time
-         to the request pickup edge (one findRoute call each) and keep only the
-         TOP_K_TAXIS closest.  Taxis that are physically too far to matter are
-         skipped entirely — no insertion computation at all.
-      2. Two-phase insertion: for each kept taxi, Phase 1 finds the best pickup
-         position (O(N) route calls), Phase 2 finds the best dropoff position
-         (O(N) more).  Total O(2N) per taxi vs the old O(N²).
-
-    Total findRoute calls per request:
-      Old: num_taxis × O(N²)   (e.g. 20 taxis × 60 calls = 1200)
-      New: num_taxis × 1 (filter) + TOP_K_TAXIS × O(2N)  (e.g. 20+112 = 132)
+    Steps:
+      1. Rank eligible taxis by travel time to request pickup (one findRoute
+         call each); keep the nearest 75%.
+      2. For each kept taxi, enumerate all feasible (pickup, dropoff) pairs
+         and select up to 3 distinct candidates by different objectives.
     """
     NEAREST_FRACTION = 0.75  # consider only the 75% nearest taxis
 
@@ -628,10 +863,12 @@ def generate_candidates(
     top_k = max(1, int(len(taxi_pickup_times) * NEAREST_FRACTION))
     top_taxis = taxi_pickup_times[:top_k]
 
-    # ── Step 2: two-phase insertion for each shortlisted taxi ─────────
+    # ── Step 2: multi-objective insertion for each shortlisted taxi ────
+    # Generate up to 3 candidates per taxi (best completion, best ride
+    # time, least disruption) so the DQN can trade off between objectives.
     for taxi_id, _pickup_tt, vtype in top_taxis:
         plan = taxi_plans[taxi_id]
-        candidate = _two_phase_insertion(
+        multi_cands = _multi_objective_insertion(
             request=request,
             plan=plan,
             taxi_id=taxi_id,
@@ -642,8 +879,7 @@ def generate_candidates(
             max_ride_factor=max_ride_factor,
             max_wait=max_wait,
         )
-        if candidate is not None:
-            candidates.append(candidate)
+        candidates.extend(multi_cands)
 
     # always include DEFER
     candidates.append(CandidateInsertion.make_defer(request.request_id))
