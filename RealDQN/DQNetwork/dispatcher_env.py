@@ -52,8 +52,9 @@ class RefactoredDRTEnvironment(LegacyHeuristicDispatcher):
         use_gui: bool = False,
         policy: Optional[BasePolicy] = None,
         dataset_logger: Optional[ImitationDatasetLogger] = None,
+        seed: int | None = None,
     ):
-        super().__init__(cfg_path=cfg_path, step_length=step_length, use_gui=use_gui)
+        super().__init__(cfg_path=cfg_path, step_length=step_length, use_gui=use_gui, seed=seed)
         self.policy: BasePolicy = policy or HeuristicPolicy()
         self.dataset_logger = dataset_logger
         self._decision_counter = 0

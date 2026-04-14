@@ -111,7 +111,166 @@ class ReplayBatch:
     next_states: torch.Tensor
     next_state_exists: torch.Tensor
     dones: torch.Tensor
+    weights: torch.Tensor        # importance-sampling weights (PER)
+    indices: np.ndarray           # buffer indices (for priority update)
 
+
+# ---------------------------------------------------------------------------
+# Sum-tree for O(log N) proportional sampling
+# ---------------------------------------------------------------------------
+
+class SumTree:
+    """Binary sum-tree supporting O(log N) proportional sampling and update."""
+
+    def __init__(self, capacity: int):
+        self.capacity = capacity
+        self.tree = np.zeros(2 * capacity, dtype=np.float64)
+        self.data: list[Transition | None] = [None] * capacity
+        self.write_idx = 0
+        self.size = 0
+
+    def _propagate(self, idx: int, change: float) -> None:
+        parent = idx >> 1
+        self.tree[parent] += change
+        if parent > 1:
+            self._propagate(parent, change)
+
+    def _retrieve(self, idx: int, s: float) -> int:
+        left = 2 * idx
+        right = left + 1
+        if left >= 2 * self.capacity:
+            return idx
+        if s <= self.tree[left]:
+            return self._retrieve(left, s)
+        return self._retrieve(right, s - self.tree[left])
+
+    @property
+    def total(self) -> float:
+        return self.tree[1]
+
+    def add(self, priority: float, data: Transition) -> None:
+        idx = self.write_idx + self.capacity
+        self.data[self.write_idx] = data
+        self.update(idx, priority)
+        self.write_idx = (self.write_idx + 1) % self.capacity
+        self.size = min(self.size + 1, self.capacity)
+
+    def update(self, idx: int, priority: float) -> None:
+        change = priority - self.tree[idx]
+        self.tree[idx] = priority
+        self._propagate(idx, change)
+
+    def get(self, s: float) -> tuple[int, float, Transition]:
+        idx = self._retrieve(1, s)
+        data_idx = idx - self.capacity
+        return idx, self.tree[idx], self.data[data_idx]
+
+
+# ---------------------------------------------------------------------------
+# Prioritized Experience Replay buffer
+# ---------------------------------------------------------------------------
+
+class PrioritizedReplayBuffer:
+    """
+    Proportional prioritized experience replay (Schaul et al., 2016).
+
+    Priorities are based on TD-error: transitions with higher prediction
+    error are sampled more frequently, improving sample efficiency.
+
+    Args:
+        capacity: maximum buffer size
+        alpha: prioritization exponent (0 = uniform, 1 = full prioritization)
+        beta_start: initial importance-sampling correction (annealed to 1.0)
+        beta_frames: number of sampling calls over which beta anneals to 1.0
+        eps: small constant added to TD-error to avoid zero priority
+    """
+
+    def __init__(
+        self,
+        capacity: int = 50000,
+        alpha: float = 0.6,
+        beta_start: float = 0.4,
+        beta_frames: int = 100000,
+        eps: float = 1e-6,
+    ):
+        self.tree = SumTree(capacity)
+        self.capacity = capacity
+        self.alpha = alpha
+        self.beta_start = beta_start
+        self.beta_frames = beta_frames
+        self.eps = eps
+        self._frame = 0
+        self._max_priority = 1.0
+
+    def __len__(self) -> int:
+        return self.tree.size
+
+    @property
+    def beta(self) -> float:
+        """Current importance-sampling exponent (annealed linearly to 1.0)."""
+        progress = min(1.0, self._frame / max(1, self.beta_frames))
+        return self.beta_start + (1.0 - self.beta_start) * progress
+
+    def add(self, transition: Transition) -> None:
+        """Add with max priority so new transitions are sampled at least once."""
+        priority = self._max_priority ** self.alpha
+        self.tree.add(priority, transition)
+
+    def sample(self, batch_size: int, device: torch.device) -> ReplayBatch:
+        self._frame += 1
+        indices = np.empty(batch_size, dtype=np.int64)
+        priorities = np.empty(batch_size, dtype=np.float64)
+        transitions: list[Transition] = []
+
+        segment = self.tree.total / batch_size
+        for i in range(batch_size):
+            lo = segment * i
+            hi = segment * (i + 1)
+            s = random.uniform(lo, hi)
+            idx, prio, data = self.tree.get(s)
+            indices[i] = idx
+            priorities[i] = prio
+            transitions.append(data)
+
+        # Importance-sampling weights
+        probs = priorities / (self.tree.total + 1e-10)
+        N = len(self)
+        weights = (N * probs) ** (-self.beta)
+        weights /= weights.max()  # normalize so max weight = 1
+
+        states = _pad_state_batch([t.state for t in transitions])
+        next_states = _pad_state_batch([
+            t.next_state if t.next_state is not None
+            else np.zeros((1, transitions[0].state.shape[1]), dtype=np.float32)
+            for t in transitions
+        ])
+        next_exists = np.asarray(
+            [0.0 if t.next_state is None else 1.0 for t in transitions],
+            dtype=np.float32,
+        )
+
+        return ReplayBatch(
+            states=torch.from_numpy(states).to(device),
+            actions=torch.tensor([t.action_index for t in transitions], dtype=torch.int64, device=device),
+            rewards=torch.tensor([t.reward for t in transitions], dtype=torch.float32, device=device),
+            next_states=torch.from_numpy(next_states).to(device),
+            next_state_exists=torch.from_numpy(next_exists).to(device),
+            dones=torch.tensor([1.0 if t.done else 0.0 for t in transitions], dtype=torch.float32, device=device),
+            weights=torch.from_numpy(weights.astype(np.float32)).to(device),
+            indices=indices,
+        )
+
+    def update_priorities(self, indices: np.ndarray, td_errors: np.ndarray) -> None:
+        """Update priorities based on absolute TD-errors."""
+        for idx, td in zip(indices, td_errors):
+            priority = (abs(td) + self.eps) ** self.alpha
+            self._max_priority = max(self._max_priority, priority)
+            self.tree.update(int(idx), priority)
+
+
+# ---------------------------------------------------------------------------
+# Uniform replay buffer (kept for backward compatibility)
+# ---------------------------------------------------------------------------
 
 class ReplayBuffer:
     def __init__(self, capacity: int = 50000):
@@ -139,6 +298,8 @@ class ReplayBuffer:
             next_states=torch.from_numpy(next_states).to(device),
             next_state_exists=torch.from_numpy(next_exists).to(device),
             dones=torch.tensor([1.0 if t.done else 0.0 for t in batch], dtype=torch.float32, device=device),
+            weights=torch.ones(batch_size, device=device),
+            indices=np.zeros(batch_size, dtype=np.int64),
         )
 
 

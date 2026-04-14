@@ -18,7 +18,7 @@ from dqn_env import DQNStepEnvironment
 from dispatcher import setup_logger
 from feature_extractor import flatten_decision_features
 from q_network import ParametricQNetwork, TaxiFairQNetwork
-from replay_buffer import NStepBuffer, ReplayBuffer, Transition
+from replay_buffer import NStepBuffer, PrioritizedReplayBuffer, ReplayBuffer, Transition
 from reward_shaping import compute_shaped_reward_v2, compute_shaped_reward_v3
 
 
@@ -62,6 +62,7 @@ class DQNAgent:
         lr_min: float,
         tau: float,
         forbid_defer_when_action_exists: bool = True,
+        use_attention: bool = False,
     ):
         self.feature_columns = feature_columns
         self.scaler = scaler
@@ -71,10 +72,12 @@ class DQNAgent:
         self.forbid_defer_when_action_exists = forbid_defer_when_action_exists
 
         self.online_net = TaxiFairQNetwork(
-            input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout
+            input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout,
+            use_attention=use_attention,
         ).to(device)
         self.target_net = TaxiFairQNetwork(
-            input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout
+            input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout,
+            use_attention=use_attention,
         ).to(device)
         self.target_net.load_state_dict(self.online_net.state_dict())
         self.target_net.eval()
@@ -193,7 +196,7 @@ class DQNAgent:
         return int(np.argmax(scores))
 
     def train_step(
-        self, replay: ReplayBuffer, batch_size: int, n_steps: int = 1
+        self, replay, batch_size: int, n_steps: int = 1
     ) -> dict[str, float]:
         """Single gradient update. Returns dict with loss and Q-value stats.
 
@@ -201,6 +204,9 @@ class DQNAgent:
                  the N-step discounted return G_t, so the bootstrap target uses
                  γ^N instead of γ:
                      target = G_t + γ^N · (1 − done) · max Q(s_{t+N})
+
+        Works with both ReplayBuffer and PrioritizedReplayBuffer.
+        PER: uses importance-sampling weights and updates priorities.
         """
         batch = replay.sample(batch_size, self.device)
         q_values, _ = self.online_net(batch.states)
@@ -217,14 +223,21 @@ class DQNAgent:
             next_q = next_q * batch.next_state_exists
             targets = batch.rewards + gamma_n * (1.0 - batch.dones) * next_q
 
-        loss = F.smooth_l1_loss(q_sa, targets)
+        # Per-element TD-error (for PER priority updates)
+        td_errors = (q_sa - targets).detach()
+
+        # Importance-sampling weighted loss (weights=1 for uniform replay)
+        element_loss = F.smooth_l1_loss(q_sa, targets, reduction='none')
+        loss = (element_loss * batch.weights).mean()
+
         self.optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.online_net.parameters(), 5.0)
         self.optimizer.step()
 
-        # NOTE: scheduler.step() moved to per-episode in main() to avoid
-        # exhausting the cosine schedule too quickly.
+        # Update PER priorities if using prioritized replay
+        if hasattr(replay, 'update_priorities'):
+            replay.update_priorities(batch.indices, td_errors.cpu().numpy())
 
         self.soft_update()
         return {
@@ -285,6 +298,7 @@ def evaluate_policy(
     net_xml_path: str | None = None,
     reward_fn=compute_shaped_reward_v2,
     reward_clip: float = 5.0,
+    seed: int = 42,
 ) -> dict[str, float]:
     if reward_fn is None:
         reward_fn = compute_shaped_reward_v2
@@ -292,9 +306,11 @@ def evaluate_policy(
         cfg_path=cfg, step_length=step_length, use_gui=use_gui,
         policy=None, dataset_logger=None, verbose=False,
         net_xml_path=net_xml_path,
+        seed=seed,
     )
     total_reward = 0.0
     steps = 0
+    agent.online_net.eval()  # disable dropout for deterministic eval
     try:
         decision = env.reset_episode()
         while decision is not None:
@@ -318,6 +334,7 @@ def evaluate_policy(
         summary.update({"eval_total_reward": total_reward, "eval_steps": steps})
         return summary
     finally:
+        agent.online_net.train()  # restore train mode for continued training
         env.close_episode()
 
 
@@ -351,6 +368,12 @@ def main() -> None:
              " Reduces overfitting to the most recent experience."
     )
     parser.add_argument(
+        "--updates-per-step", type=int, default=1,
+        help="Number of gradient updates each time training is triggered."
+             " Higher values (e.g. 4-8) improve sample efficiency when"
+             " episodes are expensive (SUMO sim). Default: 1."
+    )
+    parser.add_argument(
         "--gamma", type=float, default=0.8,
         help="Discount factor. Kept moderate (0.8) to limit Q-value magnitude"
              " — decisions are ~15s apart, so horizon ≈ 5 decisions is enough."
@@ -367,14 +390,28 @@ def main() -> None:
     parser.add_argument("--epsilon-start", type=float, default=0.4)
     parser.add_argument("--epsilon-end", type=float, default=0.05)
     parser.add_argument(
+        "--per", action="store_true",
+        help="Use Prioritized Experience Replay (PER) instead of uniform."
+             " Samples high-TD-error transitions more frequently for"
+             " better sample efficiency."
+    )
+    parser.add_argument(
+        "--attention", action="store_true",
+        help="Add cross-candidate self-attention to TaxiFairQNetwork."
+             " Lets each candidate's score be informed by all other"
+             " candidates, learning relative comparisons."
+    )
+    parser.add_argument(
         "--reward-clip", type=float, default=5.0,
         help="Clip shaped rewards to [-clip, +clip] to stabilise Q-targets."
     )
     parser.add_argument(
-        "--n-step", type=int, default=5,
+        "--n-step", type=int, default=3,
         help="N-step return horizon.  Rewards are accumulated over N decisions "
              "before being stored in the replay buffer, giving better credit "
-             "assignment for temporally distant outcomes.  Default: 5."
+             "assignment for temporally distant outcomes.  Default: 3 "
+             "(with gamma=0.8, discount=0.512 vs 0.33 at N=5 — better "
+             "bias-variance tradeoff for stochastic environments)."
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--step-length", type=float, default=1.0)
@@ -465,6 +502,7 @@ def main() -> None:
         lr=args.lr,
         lr_min=args.lr_min,
         tau=args.tau,
+        use_attention=args.attention,
     )
 
     # ── Resume vs fresh start ──────────────────────────────
@@ -512,10 +550,14 @@ def main() -> None:
     print(f"Device: {device}")
     print(f"Warmup: {args.warmup_episodes} episodes (random actions, no training)")
     print(f"Training: {training_episodes} episodes (starting from ep {resume_episode + 1})")
-    print(f"Gradient update: every {args.train_every} decisions")
+    print(f"Gradient update: every {args.train_every} decisions, {args.updates_per_step} updates/step")
     print(f"Gamma: {args.gamma}  Tau: {args.tau}  Reward clip: {args.reward_clip}")
+    print(f"Replay: {'PER' if args.per else 'uniform'}  N-step: {args.n_step}")
 
-    replay = ReplayBuffer(capacity=args.replay_size)
+    if args.per:
+        replay = PrioritizedReplayBuffer(capacity=args.replay_size)
+    else:
+        replay = ReplayBuffer(capacity=args.replay_size)
     history: list[dict] = resumed_history  # prepend old history when resuming
     best_eval_reward = -float("inf")
     global_decision_count = 0
@@ -550,6 +592,7 @@ def main() -> None:
             dataset_logger=None,
             verbose=False,
             net_xml_path=args.net,
+            seed=args.seed + episode,  # deterministic but varied per episode
         )
         total_reward = 0.0
         losses: list[float] = []
@@ -621,13 +664,16 @@ def main() -> None:
                 steps += 1
 
                 # Gradient update: only after warmup, only every N decisions,
-                # only when buffer has enough samples
+                # only when buffer has enough samples.
+                # Multiple updates per step improves sample efficiency when
+                # episodes are expensive (SUMO simulation).
                 if (
                     not is_warmup
                     and len(replay) >= args.batch_size
                     and global_decision_count % args.train_every == 0
                 ):
-                    train_info = agent.train_step(replay, args.batch_size, n_steps=args.n_step)
+                    for _ in range(args.updates_per_step):
+                        train_info = agent.train_step(replay, args.batch_size, n_steps=args.n_step)
                     losses.append(train_info["loss"])
                     q_means.append(train_info["q_mean"])
                     q_maxs.append(train_info["q_max"])
@@ -688,7 +734,7 @@ def main() -> None:
         if not is_warmup and (
             episode % args.eval_every == 0 or episode == ep_end
         ):
-            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net, reward_fn=compute_reward, reward_clip=args.reward_clip)
+            eval_summary = evaluate_policy(args.cfg, args.step_length, False, agent, net_xml_path=args.net, reward_fn=compute_reward, reward_clip=args.reward_clip, seed=args.seed)
             row = history[-1]
             for k, v in eval_summary.items():
                 row[f"eval_{k}"] = v
@@ -725,6 +771,7 @@ def main() -> None:
         "dropout": dropout,
         "input_dim": input_dim,
         "use_taxi_fair": True,  # signals DQNPolicy to load TaxiFairQNetwork
+        "use_attention": args.attention,
         "warm_start_from": str(imitation_dir),
         "episodes": args.episodes,
         "warmup_episodes": args.warmup_episodes,

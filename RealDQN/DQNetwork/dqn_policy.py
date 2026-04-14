@@ -44,11 +44,15 @@ class DQNPolicy(BasePolicy):
         input_dim = int(self.metadata.get("input_dim", len(self.feature_columns)))
 
         use_taxi_fair = bool(self.metadata.get("use_taxi_fair", False))
+        use_attention = bool(self.metadata.get("use_attention", False))
         self.use_taxi_fair = use_taxi_fair
 
         self.scaler = joblib.load(scaler_path)
         if use_taxi_fair:
-            self.model = TaxiFairQNetwork(input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout)
+            self.model = TaxiFairQNetwork(
+                input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout,
+                use_attention=use_attention,
+            )
         else:
             self.model = ParametricQNetwork(input_dim=input_dim, hidden_dims=hidden_dims, dropout=dropout)
         self.model.load_state_dict(torch.load(model_path, map_location=self.device))

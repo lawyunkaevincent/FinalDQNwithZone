@@ -1441,10 +1441,11 @@ def _print_tick_summary(
 # ---------------------------------------------------------------------------
 
 class HeuristicDispatcher:
-    def __init__(self, cfg_path: str, step_length: float = 1.0, use_gui: bool = False):
+    def __init__(self, cfg_path: str, step_length: float = 1.0, use_gui: bool = False, seed: int | None = None):
         self.cfg_path    = cfg_path
         self.step_length = step_length
         self.use_gui     = use_gui
+        self.seed        = seed
 
         self.requests:    dict[str, Request]  = {}   # person_id  → Request
         self.taxi_plans:  dict[str, TaxiPlan] = {}   # taxi_id    → TaxiPlan
@@ -1477,8 +1478,11 @@ class HeuristicDispatcher:
 
     def start(self) -> None:
         binary = "sumo-gui" if self.use_gui else "sumo"
-        traci.start([binary, "-c", self.cfg_path,
-                     "--step-length", str(self.step_length)])
+        cmd = [binary, "-c", self.cfg_path,
+               "--step-length", str(self.step_length)]
+        if self.seed is not None:
+            cmd += ["--seed", str(self.seed)]
+        traci.start(cmd)
         self._init_taxi_plans()
 
     def close(self) -> None:

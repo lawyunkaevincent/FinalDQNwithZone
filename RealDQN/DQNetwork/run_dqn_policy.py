@@ -41,11 +41,13 @@ def main() -> None:
     parser.add_argument("--step-length", type=float, default=1.0)
     parser.add_argument("--device", default=None)
     parser.add_argument("--summary-out", default="dqn_run_summary.json")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="SUMO random seed for reproducible runs (default: 42)")
     args = parser.parse_args()
 
     setup_logger("dqn_policy_run.log")
     policy = DQNPolicy(model_dir=args.model_dir, device=args.device, print_top_k=False, epsilon=0.0)
-    env = DQNStepEnvironment(cfg_path=args.cfg, step_length=args.step_length, use_gui=args.gui, policy=None, dataset_logger=None, verbose=False)
+    env = DQNStepEnvironment(cfg_path=args.cfg, step_length=args.step_length, use_gui=args.gui, policy=None, dataset_logger=None, verbose=False, seed=args.seed)
 
     try:
         decision = env.reset_episode()

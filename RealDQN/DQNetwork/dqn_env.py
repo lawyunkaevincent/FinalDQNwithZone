@@ -309,17 +309,20 @@ class DQNStepEnvironment(RefactoredDRTEnvironment):
             )
 
         # Find the first request that has at least one real candidate.
-        first_decision = None
+        # We only call build_candidates_for_request here to CHECK eligibility;
+        # build_decision_point is called once below (with tick_context) to avoid
+        # inflating _decision_counter.
+        first_req = None
         remaining_pids: list[str] = []
         for i, pid in enumerate(sorted_pool):
             req = self.requests[pid]
             cands = self.build_candidates_for_request(req, now)
             if any(not c.is_defer for c in cands):
-                first_decision = self.build_decision_point(req, now)
+                first_req = req
                 remaining_pids = sorted_pool[i + 1:]
                 break
 
-        has_candidates = first_decision is not None
+        has_candidates = first_req is not None
         outcome = TickOutcome.MEANINGFUL if has_candidates else TickOutcome.IDLE
         tick = TickContext(
             outcome=outcome,
@@ -328,9 +331,10 @@ class DQNStepEnvironment(RefactoredDRTEnvironment):
             sim_time=now,
         )
         self._tick_context_cache = tick
-        if first_decision is not None:
+        first_decision = None
+        if first_req is not None:
             first_decision = self.build_decision_point(
-                first_decision.request, now, tick_context=tick,
+                first_req, now, tick_context=tick,
             )
 
         if self.verbose and (had_event or has_candidates):

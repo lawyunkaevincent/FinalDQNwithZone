@@ -142,6 +142,51 @@ class ParametricQNetwork(nn.Module):
         return q_values, mask
 
 
+class CrossCandidateAttention(nn.Module):
+    """
+    Multi-head self-attention over candidates with proper masking.
+
+    Each candidate's representation is enriched by attending to all other
+    candidates in the same decision. This lets the network learn relative
+    comparisons ("this insertion is good compared to the alternatives")
+    instead of scoring each candidate in isolation.
+    """
+
+    def __init__(self, embed_dim: int, num_heads: int = 4, dropout: float = 0.1):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(
+            embed_dim=embed_dim, num_heads=num_heads,
+            dropout=dropout, batch_first=True,
+        )
+        self.norm = nn.LayerNorm(embed_dim)
+        self.ff = nn.Sequential(
+            nn.Linear(embed_dim, embed_dim * 2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(embed_dim * 2, embed_dim),
+        )
+        self.norm2 = nn.LayerNorm(embed_dim)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        """
+        x    : [B, C, D]
+        mask : [B, C]  — 1.0 for valid, 0.0 for padding
+        Returns: [B, C, D]
+        """
+        # MultiheadAttention expects key_padding_mask True for positions to ignore
+        key_padding_mask = None
+        if mask is not None:
+            key_padding_mask = (mask <= 0.0)  # [B, C] — True = ignore
+
+        # Self-attention with residual connection
+        attn_out, _ = self.attn(x, x, x, key_padding_mask=key_padding_mask)
+        x = self.norm(x + attn_out)
+
+        # Feed-forward with residual
+        x = self.norm2(x + self.ff(x))
+        return x
+
+
 class TaxiFairQNetwork(nn.Module):
     """
     Q-network with taxi-level score normalization.
@@ -173,15 +218,35 @@ class TaxiFairQNetwork(nn.Module):
         hidden_dims: Sequence[int],
         dropout: float = 0.1,
         use_dueling: bool = True,
+        use_attention: bool = False,
+        attention_heads: int = 4,
     ):
         super().__init__()
-        # The scorer sees the original features (without group_id and mask).
-        # Dueling architecture separates V(s) and A(s,a) streams, mirroring
-        # DuelingZoneCNNQNetwork from DeepPoolZone/zone_qnetwork.py.
-        if use_dueling:
-            self.scorer = DuelingCandidateScorerMLP(input_dim, hidden_dims, dropout)
+        self.use_attention = use_attention
+
+        if use_attention:
+            # With attention: project features → embed_dim, attend, then score
+            embed_dim = hidden_dims[0] if hidden_dims else 128
+            self.feature_proj = nn.Sequential(
+                nn.Linear(input_dim, embed_dim),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+            )
+            self.cross_attn = CrossCandidateAttention(
+                embed_dim=embed_dim, num_heads=attention_heads, dropout=dropout,
+            )
+            # Scorer takes attended embeddings instead of raw features
+            attn_scorer_dims = list(hidden_dims[1:]) if len(hidden_dims) > 1 else [64]
+            if use_dueling:
+                self.scorer = DuelingCandidateScorerMLP(embed_dim, attn_scorer_dims, dropout)
+            else:
+                self.scorer = CandidateScorerMLP(embed_dim, attn_scorer_dims, dropout)
         else:
-            self.scorer = CandidateScorerMLP(input_dim, hidden_dims, dropout)
+            # Without attention: same as before — score each candidate independently
+            if use_dueling:
+                self.scorer = DuelingCandidateScorerMLP(input_dim, hidden_dims, dropout)
+            else:
+                self.scorer = CandidateScorerMLP(input_dim, hidden_dims, dropout)
 
         # Small network that produces a per-taxi quality adjustment
         # Input: max Q-value in group, mean Q-value in group, group size
@@ -210,8 +275,12 @@ class TaxiFairQNetwork(nn.Module):
         x = x_with_meta[..., :-2]  # [B, C, F]
 
         # Step 1: raw per-candidate scores
-        # Pass mask so DuelingCandidateScorerMLP can centre advantage over
-        # valid candidates only.  CandidateScorerMLP ignores the mask arg.
+        # With attention: project → attend → score (candidates see each other)
+        # Without attention: score each candidate independently (original)
+        if self.use_attention:
+            x = self.feature_proj(x)  # [B, C, embed_dim]
+            x = self.cross_attn(x, mask=mask)  # [B, C, embed_dim]
+
         raw_q = self.scorer(x, mask=mask)  # [B, C]
         raw_q = raw_q.masked_fill(mask <= 0.0, -1e9)
 

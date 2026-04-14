@@ -93,9 +93,16 @@ python train_dqn.py --cfg path/to/osm.sumocfg --imitation-model-dir ... --output
 With spatial features (adds 140-dim spatial context):
 
 
-python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 150 --warmup-episodes 3 --epsilon-start 0.1 --epsilon-end 0.01 --lr 1e-4 --lr-min 1e-5 --tau 0.003 --train-every 4 --gamma 0.85 --eval-every 5 --n-step 5 --wait-target 254 --ride-time-target 365
+python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 300 --warmup-episodes 3 --epsilon-start 0.1 --epsilon-end 0.01 --lr 1e-4 --lr-min 1e-5 --tau 0.003 --train-every 4 --gamma 0.85 --eval-every 10 --n-step 5 --wait-target 254 --ride-time-target 365
 
 python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 50 --epsilon-start 0.15 --epsilon-end 0.02 --lr 1e-4 --lr-min 1e-5 --tau 0.005 --train-every 4 --gamma 0.85 --eval-every 10 --n-step 5 --resume-from D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --batch-size 128
 
+python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 50 --epsilon-start 0.035 --epsilon-end 0.01 --lr 5e-5 --lr-min 1e-5 --tau 0.005 --train-every 4 --gamma 0.85 --eval-every 10 --n-step 5 --resume-from D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --batch-size 128
+
 
 Note on warm start with spatial features: the first Linear layer goes from 48→256 to 188→256, so it won't load from the imitation model. All deeper layers still warm-start. You may want to add 1-2 extra warmup episodes (--warmup-episodes 3) to compensate.
+
+python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 200 --per --attention --epsilon-start 0.3 --epsilon-end 0.03 --lr 2e-4 --train-every 2 --gamma 0.85 --eval-every 10 --n-step 3 --updates-per-step 4 --wait-target 255 --ride-time-target 350
+
+<!-- without attention -->
+python train_dqn.py --cfg D:\FYP\DeepPool\SunwaySmallMap\osm.sumocfg --imitation-model-dir D:\FYP\DeepPool\DQNImitation\ImitationDL\artifacts\imitation_model --output-dir D:\FYP\DeepPool\RealDQN\DQNetwork\artifacts\dqn_model --episodes 400 --per --epsilon-start 0.18 --epsilon-end 0.03 --lr 2e-4 --lr-min 1e-5 --train-every 2 --gamma 0.85 --eval-every 10 --n-step 3 --updates-per-step 4 --wait-target 255 --ride-time-target 350 --batch-size 128 --replay-size 20000

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-04-09T18:11:13.395671+08:00 by Eclipse SUMO sumo 1.26.0
+<!-- generated on 2026-04-14T14:35:48.792125+08:00 by Eclipse SUMO sumo 1.26.0
 <sumoConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/sumoConfiguration.xsd">
 
     <input>
@@ -39,8 +39,12 @@
     </taxi_device>
 
     <traci_server>
-        <remote-port value="63828"/>
+        <remote-port value="59237"/>
     </traci_server>
+
+    <random_number>
+        <seed value="51"/>
+    </random_number>
 
     <gui_only>
         <gui-settings-file value="D:\FYP\DeepPool\SunwaySmallMap\osm.view.xml"/>
